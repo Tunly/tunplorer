@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/explorer", "crates/index-service", "crates/search-core", "crates/search-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[profile.release]
+debug = "line-tables-only"
+
+# Keeps the build folder small; panics still show our own line numbers.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
+
+[profile.release.package."*"]
+debug = false

@@ -1,0 +1,64 @@
+name: Setup
+
+# A tag like v0.1.0 also makes a draft of the release. Publishing it stays
+# manual.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag and version must match
+        if: github.ref_type == 'tag'
+        run: |
+          $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "The tag is $env:GITHUB_REF_NAME, the version $version." }
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo install cargo-about --version 0.9.3 --locked --features cli
+      # Windows PowerShell, as on every PC.
+      - run: .\installer\build.ps1
+        shell: powershell
+      - name: Install, update and remove for real
+        run: .\installer\test.ps1 -Setup (Get-Item target\installer\*.exe).FullName -Log (New-Item -ItemType Directory "$env:RUNNER_TEMP\setup-log").FullName
+        shell: powershell
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: setup-log
+          path: ${{ runner.temp }}/setup-log
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        with:
+          name: setup
+          path: target/installer/*.exe
+          if-no-files-found: error
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: setup
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: setup
+      - run: gh release create "$GITHUB_REF_NAME" ./*.exe --draft --verify-tag --title "Tunplorer ${GITHUB_REF_NAME#v}" --notes "$NOTES"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NOTES: |
+            Früher Entwicklungsstand, nur auf Deutsch, für Windows 11 (64 Bit).
+
+            Das Setup ist noch nicht signiert. Windows zeigt deshalb „Der Computer wurde durch Windows geschützt“. Über „Weitere Informationen“ und „Trotzdem ausführen“ geht es weiter.
+
+            Die Lizenztexte aller verwendeten Bibliotheken liegen nach der Installation im Programmordner.

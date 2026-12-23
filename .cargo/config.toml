@@ -1,0 +1,3 @@
+# Builds the C runtime in: not every PC has VCRUNTIME140.dll.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
