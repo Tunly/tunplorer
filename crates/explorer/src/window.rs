@@ -18,6 +18,7 @@ use crate::drag_out;
 use crate::drives::Drives;
 use crate::favorites::Favorites;
 use crate::files;
+use crate::grid::TileSize;
 use crate::history::{History, Location, Visit};
 use crate::preview::Preview;
 use crate::search::{SizeSource, Source};
@@ -67,7 +68,10 @@ actions!(
         Split,
         OtherPane,
         ShowTiles,
-        ShowList
+        ShowList,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset
     ]
 );
 
@@ -134,6 +138,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-tab", NextTab, anywhere),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, anywhere),
         KeyBinding::new("ctrl-shift-d", Split, anywhere),
+        KeyBinding::new("ctrl-+", ZoomIn, anywhere),
+        // The same key on other keyboards.
+        KeyBinding::new("ctrl-=", ZoomIn, anywhere),
+        KeyBinding::new("ctrl--", ZoomOut, anywhere),
+        KeyBinding::new("ctrl-0", ZoomReset, anywhere),
         KeyBinding::new("f6", OtherPane, anywhere),
     ]);
     // Which character Shift and a digit give depends on the keyboard.
@@ -1074,6 +1083,17 @@ impl Render for ExplorerWindow {
             .on_action(cx.listener(|this, _: &ShowList, window, cx| {
                 this.in_tab(window, cx, |tab, window, cx| {
                     tab.show_tiles(false, window, cx)
+                });
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                this.in_tab(window, cx, |tab, window, cx| tab.zoom(true, window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                this.in_tab(window, cx, |tab, window, cx| tab.zoom(false, window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
+                this.in_tab(window, cx, |tab, _, cx| {
+                    tab.set_tile_size(TileSize::default(), cx);
                 });
             }))
             .on_action(cx.listener(|this, _: &OtherPane, window, cx| {
@@ -2643,6 +2663,110 @@ mod tests {
         settle(&mut window);
         assert!(!grid(&mut window));
         assert_eq!(store.tiles(), Some(Vec::new()));
+        crate::change::empty_test_folder(&folder);
+    }
+
+    #[gpui_kit::test]
+    fn zooms_the_tiles(cx: &mut TestAppContext) {
+        let folder =
+            crate::change::temp_dir().join(format!("explorer-zoom-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("files")).unwrap();
+        for number in 0..200 {
+            std::fs::write(folder.join("files").join(format!("f{number:03}.txt")), "x").unwrap();
+        }
+        let store = Store(Some(folder.join("store")));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+            cx.set_global(PictureSource::new(|_, _| Thumb::Nothing));
+        });
+        let start = Location::Folder(folder.join("files"));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ExplorerWindow::new(Some(start), store.clone(), window, cx)
+        });
+        cx.simulate_resize(size(px(1000.), px(800.)));
+        settle(cx);
+        let table = tab(&view, cx).read_with(cx, |tab, _| tab.table.clone());
+        // Tiles side by side, 0 for the list.
+        let columns = |cx: &mut VisualTestContext| {
+            let area = gpui_kit::Bounds::new(point(px(0.), px(0.)), size(px(1.), px(1.)));
+            table.read_with(cx, |table, _| {
+                let tiles = table.delegate().tiles.as_ref();
+                tiles.map_or(0, |tiles| tiles.touched(area, px(750.), 200).0)
+            })
+        };
+        let offset = |cx: &mut VisualTestContext| {
+            table.read_with(cx, |table, _| {
+                let tiles = table.delegate().tiles.as_ref().unwrap();
+                f32::from(tiles.scroll.0.borrow().base_handle.offset().y)
+            })
+        };
+        let wheel = |lines: f32, modifiers: Modifiers, cx: &mut VisualTestContext| {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(500.), px(400.)),
+                delta: ScrollDelta::Lines(point(0., lines)),
+                modifiers,
+                ..Default::default()
+            });
+            settle(cx);
+        };
+        let (none, ctrl) = (Modifiers::none(), Modifiers::control());
+
+        // From the list to tiles, larger, and back.
+        wheel(3., ctrl, cx);
+        assert_eq!(columns(cx), 4);
+        wheel(3., ctrl, cx);
+        assert_eq!(
+            (columns(cx), offset(cx)),
+            (3, 0.),
+            "does not scroll as well"
+        );
+        assert_eq!(store.tile_size(), Some(224.));
+        // Touchpads send small steps.
+        wheel(-0.4, ctrl, cx);
+        assert_eq!(columns(cx), 3);
+        wheel(-0.7, ctrl, cx);
+        assert_eq!(columns(cx), 4);
+        wheel(-3., none, cx);
+        assert!(offset(cx) < 0., "without Ctrl it scrolls");
+        for expected in [5, 7, 0, 0] {
+            cx.simulate_keystrokes("ctrl--");
+            settle(cx);
+            assert_eq!(columns(cx), expected);
+        }
+        for expected in [7, 5, 4, 3, 2, 1, 1] {
+            cx.simulate_keystrokes("ctrl-+");
+            settle(cx);
+            assert_eq!(columns(cx), expected);
+        }
+        cx.simulate_keystrokes("ctrl-0");
+        settle(cx);
+        assert_eq!(columns(cx), 4);
+
+        // The selected file stays in view.
+        cx.simulate_keystrokes("end left left");
+        settle(cx);
+        let in_view = |cx: &mut VisualTestContext| {
+            table.read_with(cx, |table, _| {
+                let tiles = table.delegate().tiles.as_ref().unwrap();
+                let state = tiles.scroll.0.borrow();
+                let handle = &state.base_handle;
+                let (top, height) = (-handle.offset().y, handle.bounds().size.height);
+                let area = gpui_kit::Bounds::new(point(px(0.), top), size(px(750.), height));
+                let (columns, (lines, _)) = tiles.touched(area, px(750.), 200);
+                lines.contains(&(197 / columns))
+            })
+        };
+        assert!(in_view(cx));
+        for keys in ["ctrl-+", "ctrl-+", "ctrl--", "ctrl--", "ctrl--", "ctrl--"] {
+            cx.simulate_keystrokes(keys);
+            settle(cx);
+            assert!(in_view(cx), "{keys}");
+        }
+        assert_eq!(
+            crate::views::Views::new(store).size,
+            crate::grid::TileSize::from_width(0.)
+        );
         crate::change::empty_test_folder(&folder);
     }
 

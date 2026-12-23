@@ -25,7 +25,7 @@ use crate::drives::Drives;
 use crate::favorites::Favorites;
 use crate::files::{self, Names, Sort, Visibility};
 use crate::frame::{self, Frame, Framing};
-use crate::grid::{Grid, Tiles};
+use crate::grid::{Grid, TileSize, Tiles};
 use crate::history::{History, Location, Visit};
 use crate::preview::{Preview, Subject};
 use crate::rename::RenameMany;
@@ -69,6 +69,8 @@ pub struct FolderTab {
     favorites: Entity<Favorites>,
     changes: Entity<Changes>,
     views: Entity<Views>,
+    /// Turned so far, up being positive.
+    wheel: f32,
     /// The files as tiles, if that is how they are shown.
     grid: Option<Entity<Grid>>,
     /// Only alive while the mouse draws it.
@@ -107,7 +109,7 @@ pub struct FolderTab {
     sizes: FolderSizes,
     /// Only tabs on screen look for changes.
     watch: Option<Task<()>>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl EventEmitter<TabEvent> for FolderTab {}
@@ -196,6 +198,7 @@ impl FolderTab {
             }),
             cx.observe(&drives, |this, _, cx| this.show_drives(cx)),
             cx.observe(&favorites, |_, _, cx| cx.notify()),
+            cx.observe(&views, |_, _, cx| cx.notify()),
             // Tiles look for themselves.
             cx.observe(&pictures, |this, _, cx| {
                 if this.grid.is_none() {
@@ -217,6 +220,7 @@ impl FolderTab {
             drives,
             favorites,
             changes,
+            wheel: 0.,
             views,
             grid: None,
             frame: WeakEntity::new_invalid(),
@@ -422,10 +426,11 @@ impl FolderTab {
         if tiles == self.grid.is_some() {
             return;
         }
+        let size = self.views.read(cx).size;
         self.grid = tiles.then(|| cx.new(|cx| Grid::new(&self.table, cx)));
         self.table.update(cx, |table, cx| {
             let files = table.delegate_mut();
-            files.tiles = tiles.then(|| Tiles::new(files.room));
+            files.tiles = tiles.then(|| Tiles::new(files.room, size));
             if let Some(row) = table.selected_row() {
                 table::scroll_to(table, row, cx);
             }
@@ -437,10 +442,7 @@ impl FolderTab {
     pub fn show_tiles(&mut self, tiles: bool, window: &mut Window, cx: &mut Context<Self>) {
         let location = &self.location;
         let saved = self.views.update(cx, |views, _| views.set(location, tiles));
-        if let Err(error) = saved {
-            self.problem = Some(format!("Die Ansicht lässt sich nicht merken: {error}").into());
-            cx.notify();
-        }
+        self.report_view(saved, cx);
         self.set_view(cx);
         // Not while a name is edited.
         if !self.is_renaming() {
@@ -448,13 +450,85 @@ impl FolderTab {
         }
     }
 
+    fn report_view(&mut self, saved: std::io::Result<()>, cx: &mut Context<Self>) {
+        if let Err(error) = saved {
+            self.problem = Some(format!("Die Ansicht lässt sich nicht merken: {error}").into());
+            cx.notify();
+        }
+    }
+
+    /// Larger or smaller tiles. The list comes before the smallest ones.
+    pub fn zoom(&mut self, larger: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // It would lose what was typed so far.
+        if self.is_renaming() {
+            return;
+        }
+        let size = self.views.read(cx).size;
+        match (self.grid.is_some(), size.step(larger)) {
+            (true, Some(size)) => self.set_tile_size(size, cx),
+            (true, None) if !larger => self.show_tiles(false, window, cx),
+            (false, _) if larger => self.show_tiles(true, window, cx),
+            _ => {}
+        }
+    }
+
+    pub fn set_tile_size(&mut self, size: TileSize, cx: &mut Context<Self>) {
+        let saved = self.views.update(cx, |views, cx| {
+            cx.notify();
+            views.set_size(size)
+        });
+        self.report_view(saved, cx);
+    }
+
+    /// The wheel together with Ctrl.
+    fn on_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // One notch of a wheel is at least one line. Touchpads send little by
+        // little.
+        const NOTCH: f32 = 20.;
+        self.wheel += f32::from(event.delta.pixel_delta(px(NOTCH)).y);
+        if self.wheel.abs() >= NOTCH {
+            let larger = self.wheel > 0.;
+            self.wheel = 0.;
+            self.zoom(larger, window, cx);
+        }
+    }
+
+    /// Takes the wheel before the files scroll.
+    fn render_wheel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture
+                        && event.modifiers.control
+                        && hitbox.should_handle_scroll(window)
+                    {
+                        cx.stop_propagation();
+                        let _ = this.update(cx, |this, cx| this.on_wheel(event, window, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
     /// The switch between list and tiles.
     fn render_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         use gpui_kit::assets::IconName;
         let (icon, tip, tiles) = if self.grid.is_some() {
-            (IconName::LayoutList, "Als Liste (Strg+Umschalt+6)", false)
+            (
+                IconName::LayoutList,
+                "Als Liste (Strg+Umschalt+6). Größe ändern: Strg+Mausrad",
+                false,
+            )
         } else {
-            (IconName::LayoutGrid, "Als Kacheln (Strg+Umschalt+2)", true)
+            (
+                IconName::LayoutGrid,
+                "Als Kacheln (Strg+Umschalt+2 oder Strg+Mausrad)",
+                true,
+            )
         };
         h_flex()
             .gap_1()
@@ -1225,6 +1299,7 @@ impl FolderTab {
 impl Render for FolderTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let table = self.table.clone();
+        let tile_size = self.views.read(cx).size;
         let list = div().flex_1().min_h_0().border_1();
         let list = list.border_color(cx.theme().transparent);
         let list = match self.location.path() {
@@ -1273,6 +1348,7 @@ impl Render for FolderTab {
                                 .filter(|_| cx.has_active_drag())
                                 .map(|frame| self.over_files(div()).child(frame.read(cx).draw(cx))),
                         )
+                        .child(self.render_wheel(cx))
                         .on_prepaint(move |bounds, _, cx| {
                             table.update(cx, |table, cx| {
                                 // Setting up the columns again drops widths the
@@ -1283,7 +1359,9 @@ impl Render for FolderTab {
                                 }
                                 let lead = table.selected_row();
                                 let tiles = table.delegate_mut().tiles.as_mut();
-                                if tiles.is_some_and(|t| t.fit(bounds.size.width.into(), lead)) {
+                                if tiles.is_some_and(|tiles| {
+                                    tiles.fit(bounds.size.width.into(), tile_size, lead)
+                                }) {
                                     cx.notify();
                                 }
                             });

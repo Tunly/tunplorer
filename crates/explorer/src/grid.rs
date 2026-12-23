@@ -17,7 +17,7 @@ use gpui_kit::*;
 use crate::frame::steps;
 use crate::icons;
 use crate::table::{Files, rename_input};
-use crate::thumbs::Thumb;
+use crate::thumbs::{Thumb, Wanted};
 
 actions!(explorer, [ClearSelection]);
 
@@ -29,13 +29,71 @@ struct Move {
     extending: bool,
 }
 
-/// Least width of a tile, and its height, with the space around it.
-const WIDTH: f32 = 176.;
-const HEIGHT: f32 = 196.;
-/// Room for the picture.
-const PICTURE_WIDTH: f32 = 160.;
-const PICTURE: f32 = 120.;
-const ICON: f32 = 64.;
+/// How large tiles are, by the width of the room for the picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TileSize(f32);
+
+impl Default for TileSize {
+    fn default() -> Self {
+        Self(160.)
+    }
+}
+
+impl TileSize {
+    const ALL: [Self; 6] = [
+        Self(96.),
+        Self(128.),
+        Self(160.),
+        Self(224.),
+        Self(320.),
+        Self(448.),
+    ];
+
+    /// The one closest to a width.
+    pub fn from_width(width: f32) -> Self {
+        let distance = |size: &Self| (size.0 - width).abs();
+        let closest = |a: &Self, b: &Self| distance(a).total_cmp(&distance(b));
+        Self::ALL.into_iter().min_by(closest).unwrap_or_default()
+    }
+
+    pub fn picture_width(self) -> f32 {
+        self.0
+    }
+
+    fn picture_height(self) -> f32 {
+        self.0 * 0.75
+    }
+
+    fn icon(self) -> f32 {
+        self.0 * 0.4
+    }
+
+    /// Least width of a tile, with the space around it.
+    fn width(self) -> f32 {
+        self.0 + 16.
+    }
+
+    /// Height of a tile, with two lines for the name and the space around it.
+    fn height(self) -> f32 {
+        self.picture_height() + 76.
+    }
+
+    /// The next one, if there is any.
+    pub fn step(self, larger: bool) -> Option<Self> {
+        if larger {
+            Self::ALL.into_iter().find(|size| size.0 > self.0)
+        } else {
+            Self::ALL.into_iter().rev().find(|size| size.0 < self.0)
+        }
+    }
+
+    /// Room for the picture in pixels.
+    fn room(self, scale: f32) -> Size<i32> {
+        let pixels = |length: f32| (length * scale).ceil() as i32;
+        size(pixels(self.0), pixels(self.picture_height()))
+    }
+}
+
 /// Beside the tiles, which also leaves room for the scroll bar.
 const MARGIN: f32 = 10.;
 /// Around each tile.
@@ -68,24 +126,26 @@ pub fn bind_keys(cx: &mut App) {
 pub struct Tiles {
     /// Tiles side by side.
     columns: usize,
+    size: TileSize,
     pub scroll: UniformListScrollHandle,
     /// Where a range starts, together with the selected row at that time. The
     /// anchor is void once another row was selected in some other way.
     anchor: Option<(OsString, Option<OsString>)>,
 }
 
-fn columns(room: f32) -> usize {
+fn columns(room: f32, size: TileSize) -> usize {
     // The room is unknown before the first layout.
     if room == f32::MAX {
         return 1;
     }
-    (((room - 2. * MARGIN) / WIDTH) as usize).max(1)
+    (((room - 2. * MARGIN) / size.width()) as usize).max(1)
 }
 
 impl Tiles {
-    pub fn new(room: f32) -> Self {
+    pub fn new(room: f32, size: TileSize) -> Self {
         Self {
-            columns: columns(room),
+            columns: columns(room, size),
+            size,
             scroll: UniformListScrollHandle::new(),
             anchor: None,
         }
@@ -107,34 +167,35 @@ impl Tiles {
         let tile = (f32::from(width) - 2. * MARGIN) / columns as f32;
         let across = f32::from(area.left()) - MARGIN..f32::from(area.right()) - MARGIN;
         let down = area.top().into()..area.bottom().into();
-        let lines = steps(down, HEIGHT, GAP, rows.div_ceil(columns));
+        let lines = steps(down, self.size.height(), GAP, rows.div_ceil(columns));
         (columns, (lines, steps(across, tile, GAP, columns)))
     }
 
     /// Lines of tiles that fit on the screen.
     fn page(&self) -> usize {
         let height = self.scroll.0.borrow().base_handle.bounds().size.height;
-        ((height / px(HEIGHT)) as usize).max(1)
+        ((height / px(self.size.height())) as usize).max(1)
     }
 
-    /// Adjusts to the width. The selected file stays in view if it was, and
-    /// otherwise the first one that was. Whether anything changed.
-    pub fn fit(&mut self, room: f32, lead: Option<usize>) -> bool {
-        let new = columns(room);
-        let old = std::mem::replace(&mut self.columns, new);
-        if new == old {
+    /// Adjusts to the width and the size of the tiles. The selected file stays
+    /// in view if it was, and otherwise the first one that was. Whether
+    /// anything changed.
+    pub fn fit(&mut self, room: f32, size: TileSize, lead: Option<usize>) -> bool {
+        let (old, new) = (self.columns, columns(room, size));
+        if new == old && size == self.size {
             return false;
         }
         let (asked, top) = {
             let state = self.scroll.0.borrow();
             let asked = state.deferred_scroll_to_item.as_ref();
-            let top = -state.base_handle.offset().y / px(HEIGHT);
+            let top = -state.base_handle.offset().y / px(self.size.height());
             (asked.map(|asked| asked.item_index), top.max(0.) as usize)
         };
         let in_view = match asked {
             Some(line) => line..line + 1,
             None => top..top + self.page() + 1,
         };
+        (self.columns, self.size) = (new, size);
         match lead.filter(|lead| in_view.contains(&(lead / old))) {
             Some(lead) => self.scroll_to(lead),
             None => self
@@ -284,8 +345,8 @@ fn select_all(table: &mut Table, cx: &mut Context<Table>) {
 fn tile(
     table: &mut Table,
     row: usize,
-    columns: usize,
-    thumb: Option<Thumb>,
+    (columns, size): (usize, TileSize),
+    thumb: Shown,
     window: &mut Window,
     cx: &mut Context<Table>,
 ) -> impl IntoElement {
@@ -304,14 +365,17 @@ fn tile(
     let difference = files.difference(row, cx);
     let renaming = files.renaming(row).cloned();
     let details: SharedString = files.details(row).into();
-    let has_picture = matches!(thumb, Some(Thumb::Picture(_)));
+    let has_picture = matches!(thumb.picture, Some(Thumb::Picture(_)));
     let is_video = has_picture && is_video(&name);
     let own_icon = icons::has_own(Path::new(&*name));
-    let icon = match files.type_icon(row, ICON, window, cx) {
+    let icon = match files.type_icon(row, size.icon(), window, cx) {
         Some(icon) => icon.into_any_element(),
-        None => icon.size(px(ICON)).text_color(color).into_any_element(),
+        None => icon
+            .size(px(size.icon()))
+            .text_color(color)
+            .into_any_element(),
     };
-    let picture = render_picture(thumb, own_icon, icon, cx);
+    let picture = render_picture(thumb, own_icon.then(|| size.icon()), icon, cx);
 
     let label = match renaming {
         Some(input) => rename_input(&input).flex_none().w_full().into_any_element(),
@@ -349,7 +413,7 @@ fn tile(
                 .relative()
                 .flex_shrink_0()
                 .w_full()
-                .h(px(PICTURE))
+                .h(px(size.picture_height()))
                 .justify_center()
                 .when(hidden, |picture| picture.opacity(0.55))
                 .child(picture)
@@ -403,14 +467,21 @@ fn tile(
         .child(element)
 }
 
-/// The picture of a file, or its icon.
-fn render_picture(thumb: Option<Thumb>, own_icon: bool, icon: AnyElement, cx: &App) -> AnyElement {
-    match thumb {
-        Some(Thumb::Picture(picture)) if own_icon => img(picture).size(px(ICON)).into_any_element(),
-        Some(Thumb::Picture(picture)) => img(picture)
-            .size_full()
-            .object_fit(ObjectFit::ScaleDown)
-            .into_any_element(),
+/// The picture of a file, or its icon. Pictures that are icons have a fixed
+/// size.
+fn render_picture(thumb: Shown, own_icon: Option<f32>, icon: AnyElement, cx: &App) -> AnyElement {
+    match thumb.picture {
+        Some(Thumb::Picture(picture)) => match own_icon {
+            Some(side) => img(picture).size(px(side)).into_any_element(),
+            None => img(picture)
+                .size_full()
+                .object_fit(if thumb.for_other_size {
+                    ObjectFit::Contain
+                } else {
+                    ObjectFit::ScaleDown
+                })
+                .into_any_element(),
+        },
         Some(Thumb::Cloud) => div()
             .relative()
             .child(icon)
@@ -440,22 +511,31 @@ fn is_video(name: &str) -> bool {
         .any(|video| ending.eq_ignore_ascii_case(video))
 }
 
+#[derive(Clone, Default)]
+struct Shown {
+    picture: Option<Thumb>,
+    /// Fills the gap after zooming, until the right one is loaded.
+    for_other_size: bool,
+}
+
 /// Pictures for some rows, as far as they are loaded. Asks for the others and
 /// after that for as many rows again, which are likely to be seen next.
 fn pictures(
     table: &Table,
     rows: Range<usize>,
+    size: TileSize,
     window: &Window,
     cx: &mut Context<Table>,
-) -> Vec<Option<Thumb>> {
+) -> Vec<Shown> {
     let files = table.delegate();
-    let pixels = |length: f32| (length * window.scale_factor()).ceil() as i32;
-    let room = size(pixels(PICTURE_WIDTH), pixels(PICTURE));
+    let scale = window.scale_factor();
+    let room = size.room(scale);
     let ahead = rows.end..rows.end + rows.len();
     let picture = |row| {
         let mut wanted = files.picture(row, room)?;
         if icons::has_own(&wanted.path) {
-            wanted.room = size(pixels(ICON), pixels(ICON));
+            let side = (size.icon() * scale).ceil() as i32;
+            wanted.room = gpui_kit::size(side, side);
         }
         Some(wanted)
     };
@@ -465,7 +545,29 @@ fn pictures(
     files.thumbs.update(cx, |thumbs, cx| {
         let known = wanted
             .iter()
-            .map(|wanted| thumbs.get(wanted.as_ref()?))
+            .map(|wanted| {
+                let Some(wanted) = wanted else {
+                    return Shown::default();
+                };
+                let picture = thumbs.get(wanted);
+                if picture.is_some() || icons::has_own(&wanted.path) {
+                    return Shown {
+                        picture,
+                        for_other_size: false,
+                    };
+                }
+                // The largest one there is.
+                let picture = TileSize::ALL.iter().rev().find_map(|other| {
+                    thumbs.get(&Wanted {
+                        room: other.room(scale),
+                        ..wanted.clone()
+                    })
+                });
+                Shown {
+                    picture,
+                    for_other_size: true,
+                }
+            })
             .collect();
         thumbs.load(view, wanted.into_iter().flatten().chain(ahead), cx);
         known
@@ -480,21 +582,23 @@ fn lines(
     cx: &mut Context<Table>,
 ) -> Vec<AnyElement> {
     let rows = table.delegate().rows_count(cx);
-    let columns = tiles(table).map_or(1, |tiles| tiles.columns);
+    let (columns, size) = tiles(table).map_or((1, TileSize::default()), |tiles| {
+        (tiles.columns, tiles.size)
+    });
     let first = range.start * columns;
     let shown = first..(range.end * columns).min(rows);
-    let mut thumbs = pictures(table, shown, window, cx);
+    let mut thumbs = pictures(table, shown, size, window, cx);
     let line = |line: usize| {
         let tiles = (line * columns..((line + 1) * columns).min(rows))
             .map(|row| {
-                let thumb = thumbs[row - first].take();
-                tile(table, row, columns, thumb, window, cx).into_any_element()
+                let thumb = std::mem::take(&mut thumbs[row - first]);
+                tile(table, row, (columns, size), thumb, window, cx).into_any_element()
             })
             .collect::<Vec<_>>();
         div()
             .flex()
             .w_full()
-            .h(px(HEIGHT))
+            .h(px(size.height()))
             .px(px(MARGIN))
             .children(tiles)
             .into_any_element()
@@ -592,11 +696,28 @@ impl Render for Grid {
 
 #[cfg(test)]
 mod tests {
-    use super::{Step, columns};
+    use super::{Step, TileSize, columns};
+
+    #[core::prelude::v1::test]
+    fn sizes_of_tiles() {
+        let usual = TileSize::default();
+        assert!(TileSize::ALL.contains(&usual));
+        assert_eq!(
+            usual.step(true).and_then(|size| size.step(false)),
+            Some(usual)
+        );
+        assert_eq!(TileSize::ALL[0].step(false), None);
+        assert_eq!(TileSize::from_width(1e9).step(true), None);
+        assert_eq!(TileSize::from_width(-5.), TileSize::ALL[0]);
+        assert_eq!(TileSize::from_width(170.), usual);
+    }
 
     #[core::prelude::v1::test]
     fn steps_between_tiles() {
-        assert_eq!([0., 200., 372., 2000.].map(columns), [1, 1, 2, 11]);
+        assert_eq!(
+            [0., 200., 372., 2000.].map(|room| columns(room, TileSize::default())),
+            [1, 1, 2, 11]
+        );
         // 0 1 2 3
         // 4 5 6 7
         // 8 9

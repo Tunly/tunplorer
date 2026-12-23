@@ -22,7 +22,7 @@ in `%APPDATA%\Tunplorer` liegen.
   geänderte Dateien
 - **Navigation:** Laufwerke immer sichtbar, Tabs, zwei Bereiche nebeneinander, Favoriten
 - **Dateien:** Kopieren, Verschieben, Papierkorb, Rückgängig, mehrere umbenennen, Windows-Kontextmenü
-- **Ansicht:** Liste oder Kacheln mit Vorschaubildern, Schnellvorschau, Ordnergrößen
+- **Ansicht:** Liste oder Kacheln mit Vorschaubildern (Größe mit Strg+Mausrad), Schnellvorschau, Ordnergrößen
 
 ### Filter im Suchfeld
 

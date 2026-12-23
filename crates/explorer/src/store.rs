@@ -12,6 +12,7 @@ const FAVORITES: &str = "favorites.json";
 const RECENT: &str = "recent.json";
 const SESSION: &str = "tabs.json";
 const TILES: &str = "tiles.json";
+const TILE_SIZE: &str = "tile-size.json";
 const PREVIEW: &str = "preview.json";
 
 /// Without a folder nothing is remembered.
@@ -100,6 +101,15 @@ impl Store {
 
     pub fn save_tiles(&self, tiles: &[String]) -> io::Result<()> {
         self.write(TILES, &tiles)
+    }
+
+    /// Width of the pictures in tiles.
+    pub fn tile_size(&self) -> Option<f32> {
+        self.read(TILE_SIZE)
+    }
+
+    pub fn save_tile_size(&self, width: f32) -> io::Result<()> {
+        self.write(TILE_SIZE, &width)
     }
 
     pub fn dock(&self) -> Dock {
