@@ -24,6 +24,8 @@ To remove Tunplorer, use "Installed apps" in the Windows settings. Your own sett
 - **View:** list or tiles with thumbnails (Ctrl + mouse wheel changes the size), quick preview, folder sizes
 - **Disk usage:** a map of the open folder shows what takes the most room on the drive, beside it the largest files (Ctrl+Shift+M)
 
+![Map of a drive: large areas for videos, a virtual disk and games, beside it the largest files](docs/disk-usage.png)
+
 ### Search filters
 
 | Filter | Finds |
