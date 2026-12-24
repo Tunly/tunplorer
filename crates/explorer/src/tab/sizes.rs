@@ -24,7 +24,7 @@ pub struct FolderSizes {
 }
 
 /// The service only knows drives with a letter.
-fn is_on_drive(path: &Path) -> bool {
+pub fn is_on_drive(path: &Path) -> bool {
     let first = path.components().next();
     matches!(first, Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
 }

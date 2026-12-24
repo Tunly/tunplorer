@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::index::{Details, VolumeIndex};
+use crate::map::{self, Map};
 use crate::mft::{self, FileRecord};
 use crate::ntfs::{self, Position, Volume, Watch};
 use crate::query::{self, Hit, Query, Results};
@@ -85,6 +86,10 @@ struct Batch {
     names: Vec<(u32, u32, usize)>,
     folders: Vec<bool>,
     details: Vec<(u32, Details)>,
+    /// Room taken by files that need only one record,
+    on_disk: Vec<(u32, u64)>,
+    /// and by parts of others, under the number of the base record.
+    on_disk_parts: Vec<(u32, u64)>,
     /// Permission numbers of folders.
     rights: Vec<(u32, u32)>,
     /// Names found in continuation records, under the number of the base record.
@@ -110,6 +115,8 @@ impl Batch {
                 modified,
                 hidden,
                 size,
+                on_disk,
+                in_parts,
             }) => {
                 let details = Details {
                     modified,
@@ -118,6 +125,11 @@ impl Batch {
                 };
                 if is_dir {
                     self.rights.push((record, rights));
+                }
+                match (is_dir, in_parts) {
+                    (true, _) => {}
+                    (_, true) => self.on_disk_parts.push((record, on_disk)),
+                    _ => self.on_disk.push((record, on_disk)),
                 }
                 self.folders.resize(self.names.len(), is_dir);
                 if self.names.len() == before {
@@ -129,8 +141,10 @@ impl Batch {
             Some(FileRecord {
                 base: Some(base),
                 size,
+                on_disk,
                 ..
             }) => {
+                self.on_disk_parts.push((base, on_disk));
                 self.continued_sizes.extend(size.map(|size| (base, size)));
                 let mut start = before.checked_sub(1).map_or(0, |last| self.names[last].2);
                 let text_before = start;
@@ -152,6 +166,7 @@ const QUEUE: usize = 16;
 /// Reads all MFT records with several threads.
 fn read_names(letter: char, volume: &mut Volume, index: &mut VolumeIndex) -> io::Result<()> {
     let count = volume.record_count()?;
+    index.set_unit(volume.unit()?);
     let next = AtomicU64::new(0);
     // Hard disks are fastest with one reader going forward: its readings end up
     // in the file cache, where the other threads find them.
@@ -161,6 +176,7 @@ fn read_names(letter: char, volume: &mut Volume, index: &mut VolumeIndex) -> io:
     // them down. The threads mostly wait for the drive.
     let threads = if is_hard_disk { 8 } else { 32 };
     let (mut continued, mut sizes, mut nameless) = (Vec::new(), Vec::new(), HashMap::new());
+    let mut on_disk_parts: HashMap<u32, u64> = HashMap::new();
     thread::scope(|scope| {
         // Bounded, so that fast readers do not pile up memory.
         let (sender, batches) = mpsc::sync_channel::<io::Result<Batch>>(QUEUE);
@@ -204,6 +220,12 @@ fn read_names(letter: char, volume: &mut Volume, index: &mut VolumeIndex) -> io:
             for (record, details) in batch.details {
                 index.set_details(record, details);
             }
+            for (record, bytes) in batch.on_disk {
+                index.set_on_disk(record, bytes);
+            }
+            for (record, bytes) in batch.on_disk_parts {
+                *on_disk_parts.entry(record).or_default() += bytes;
+            }
             for (folder, rights) in batch.rights {
                 index.set_rights(folder, rights);
             }
@@ -231,6 +253,11 @@ fn read_names(letter: char, volume: &mut Volume, index: &mut VolumeIndex) -> io:
         if let Some(entry) = index.entry_of(record) {
             let details = index.details(entry);
             index.set_details(record, Details { size, ..details });
+        }
+    }
+    for (record, bytes) in on_disk_parts {
+        if index.entry_of(record).is_some_and(|e| !index.is_dir(e)) {
+            index.set_on_disk(record, bytes);
         }
     }
     index.remove_below(EXTEND_RECORD);
@@ -277,11 +304,16 @@ fn refresh(index: &RwLock<VolumeIndex>, volume: &mut Volume, stale: Stale) {
             {
                 record.size = reference.and_then(|r| volume.size(r));
             }
-            (number, record)
+            // The other records are not read here, so Windows has to add up.
+            let on_disk = record.as_ref().and_then(|record| match record.in_parts {
+                true => reference.and_then(|r| volume.on_disk(r)),
+                false => Some(record.on_disk),
+            });
+            (number, record, on_disk)
         })
         .collect();
     let mut index = index.write().unwrap();
-    for (number, record) in fresh {
+    for (number, record, on_disk) in fresh {
         let Some(entry) = index.entry_of(number) else {
             continue;
         };
@@ -295,9 +327,13 @@ fn refresh(index: &RwLock<VolumeIndex>, volume: &mut Volume, stale: Stale) {
             size: record.size.unwrap_or(index.details(entry).size),
             hidden: record.hidden,
         };
+        let before = index.on_disk(entry);
         index.set_details(number, details);
         if record.is_dir {
             index.set_rights(number, record.rights);
+        } else {
+            let on_disk = on_disk.map(|bytes| index.in_units(bytes));
+            index.set_on_disk(number, on_disk.unwrap_or(before));
         }
     }
 }
@@ -427,6 +463,12 @@ impl Drive {
             rights: index.rights_of(folder),
             folders: index.folders_in(folder).filter_map(sized).collect(),
         })
+    }
+
+    /// `None` if there is no such folder.
+    pub fn map(&self, path: &str, most: usize) -> Option<Map> {
+        let index = self.index.read().unwrap();
+        map::of(&index, index.resolve_dir(path)?, most)
     }
 
     /// Keeps the index current until told to stop.

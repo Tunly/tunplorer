@@ -36,7 +36,7 @@ impl Default for Dock {
     }
 }
 
-/// Open tabs by path, `None` being tr!("This PC", "Dieser PC").
+/// Open tabs by path, `None` being "This PC".
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub panes: Vec<PaneTabs>,

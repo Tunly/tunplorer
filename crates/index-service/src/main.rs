@@ -29,6 +29,7 @@ tunplorer-service uninstall    remove the service completely (administrator term
 tunplorer-service status       state of the drives
 tunplorer-service search TEXT  search
 tunplorer-service sizes FOLDER size of the folders in it
+tunplorer-service map FOLDER   what takes the most room in it
 tunplorer-service bench        measure search times
 
 For testing without installing:
@@ -40,6 +41,7 @@ tunplorer-service uninstall    Dienst vollständig entfernen (Admin-Terminal)
 tunplorer-service status       Zustand der Laufwerke
 tunplorer-service search TEXT  suchen
 tunplorer-service sizes ORDNER Größe der Ordner darin
+tunplorer-service map ORDNER   was darin am meisten Platz belegt
 tunplorer-service bench        Suchzeiten messen
 
 Zum Testen ohne Installation:
@@ -69,6 +71,7 @@ fn main() -> ExitCode {
         ["status"] => connect(test).and_then(status).map_err(text),
         ["search", query] => connect(test).and_then(|c| search(c, query)).map_err(text),
         ["sizes", folder] => connect(test).and_then(|c| sizes(c, folder)).map_err(text),
+        ["map", folder] => connect(test).and_then(|c| map(c, folder)).map_err(text),
         ["bench"] => connect(test).and_then(bench).map_err(text),
         _ => {
             println!("{}", usage());
@@ -249,6 +252,32 @@ fn sizes(mut client: Client, folder: &str) -> io::Result<()> {
             "{} Ordner in {elapsed:.1} ms",
             sizes.folders.len()
         )
+    );
+    Ok(())
+}
+
+fn map(mut client: Client, folder: &str) -> io::Result<()> {
+    let started = Instant::now();
+    let map = client.map(folder)?;
+    let elapsed = started.elapsed().as_secs_f64() * 1e3;
+    for item in map.items.iter().filter(|item| !item.is_dir).take(30) {
+        let mut path = item.name.clone();
+        let mut parent = item.parent;
+        while let Some(folder) = parent {
+            let folder = &map.items[folder as usize];
+            path = format!("{}\\{path}", folder.name);
+            parent = folder.parent;
+        }
+        println!("{:>16} {path}", item.size);
+    }
+    println!(
+        "{} {} {}, {elapsed:.1} ms",
+        map.size,
+        tr!(
+            "bytes on disk, parts shown:",
+            "Bytes belegt, gezeigte Teile:"
+        ),
+        map.items.len()
     );
     Ok(())
 }

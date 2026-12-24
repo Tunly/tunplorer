@@ -22,6 +22,7 @@ To remove Tunplorer, use "Installed apps" in the Windows settings. Your own sett
 - **Navigation:** drives always in view, tabs, two panes side by side, favorites
 - **Files:** copy, move, recycle bin, undo, rename many at once, the Windows context menu
 - **View:** list or tiles with thumbnails (Ctrl + mouse wheel changes the size), quick preview, folder sizes
+- **Disk usage:** a map of the open folder shows what takes the most room on the drive, beside it the largest files (Ctrl+Shift+M)
 
 ### Search filters
 
@@ -62,7 +63,7 @@ removes it as a test.
 
 ## Search service
 
-Searching for names, recently changed files and folder sizes need a Windows service. Everything else works without it.
+Searching for names, recently changed files, folder sizes and the disk usage map need a Windows service. Everything else works without it.
 The setup installs it. Without the setup, use an administrator terminal:
 
 ```powershell
@@ -73,7 +74,7 @@ The setup installs it. Without the setup, use an administrator terminal:
 - The service runs as `LocalSystem` with restricted rights, because the NTFS index cannot be read on every drive
   otherwise. Tunplorer itself does not need administrator rights.
 - It only answers read requests from users logged on locally, and only shows hits from folders that the user may list.
-- Folder sizes include subfolders the user may not open, without revealing their names.
+- Folder sizes and the map include subfolders the user may not open, without revealing their names.
 - The index is kept in memory, about 540 MB for 9.3 million entries when measured. It is read again after every restart.
 
 ## Development

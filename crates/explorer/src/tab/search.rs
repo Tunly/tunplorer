@@ -674,7 +674,8 @@ impl FolderTab {
         } else if self.location.has_hits() {
             self.search_later(cx);
         } else {
-            self.reload(cx);
+            self.reload_list(cx);
+            self.reload_map(true, cx);
         }
     }
 
@@ -711,10 +712,10 @@ impl FolderTab {
     }
 
     pub fn show_in_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let row = self.table.read(cx).selected_row();
-        let Some((path, _)) = row.and_then(|row| self.target(row, cx)) else {
+        let Some((path, _)) = self.chosen(cx) else {
             return;
         };
+        self.show_map(false, window, cx);
         if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
             let target = Visit {
                 location: Location::Folder(folder.into()),

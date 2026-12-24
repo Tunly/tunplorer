@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use gpui_kit::Global;
 use index_service::client::Client;
-use index_service::protocol::{Hits, Sizes};
+use index_service::protocol::{Hits, Map, Sizes};
 
 /// More than anyone reads, and quick to show.
 const LIMIT: u16 = 200;
@@ -63,6 +63,41 @@ impl SizeSource {
     }
 
     pub fn ask(&self, folder: &str) -> Option<Sizes> {
+        self.0(folder)
+    }
+}
+
+/// Tells what takes the most room in a folder, or what to tell the user.
+/// Blocks as well.
+#[derive(Clone)]
+pub struct MapSource(Arc<TellMap>);
+
+type TellMap = dyn Fn(&str) -> Result<Map, String> + Send + Sync;
+
+impl Global for MapSource {}
+
+impl MapSource {
+    pub fn new(answer: impl Fn(&str) -> Result<Map, String> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(answer))
+    }
+
+    /// With a connection of its own as well, as large maps take a moment.
+    pub fn service() -> Self {
+        let connection = Mutex::new(None);
+        Self::new(move |folder| {
+            let mut connection = connection.lock().unwrap_or_else(|e| e.into_inner());
+            ask(&mut connection, |client| client.map(folder)).map_err(|e| match e.kind() {
+                ErrorKind::NotFound => tr!(
+                    "The search service is not running. There is no map without it.",
+                    "Der Suchdienst läuft nicht. Ohne ihn gibt es keine Karte."
+                )
+                .into(),
+                _ => explain(&e).into(),
+            })
+        })
+    }
+
+    pub fn ask(&self, folder: &str) -> Result<Map, String> {
         self.0(folder)
     }
 }

@@ -13,7 +13,7 @@ use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
 use windows_sys::Win32::Storage::FileSystem::SECURITY_IMPERSONATION;
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 
-use crate::protocol::{self, Answer, Hits, Request, Sizes};
+use crate::protocol::{self, Answer, Hits, Map, Request, Sizes};
 use crate::{PIPE, SERVICE_NAME, TEST_PIPE, server, wide};
 
 pub struct Client(File);
@@ -92,6 +92,15 @@ impl Client {
         let folder = folder.to_owned();
         match self.ask(&Request::Sizes { folder })? {
             Answer::Sizes(sizes) => Ok(sizes),
+            _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
+        }
+    }
+
+    /// What takes the most room below `folder`.
+    pub fn map(&mut self, folder: &str) -> io::Result<Map> {
+        let folder = folder.to_owned();
+        match self.ask(&Request::Map { folder })? {
+            Answer::Map(map) => Ok(map),
             _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
         }
     }

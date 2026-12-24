@@ -18,6 +18,8 @@ const DEAD: u8 = 2;
 const HIDDEN: u8 = 4;
 /// A folder in which programs keep their files.
 const TOOLS: u8 = 8;
+/// Takes no room of its own, as the contents fit into the file record.
+const IN_RECORD: u8 = 16;
 /// Stands for sizes that do not fit and are kept aside.
 const LARGE: u32 = u32::MAX;
 const MAX_DEPTH: usize = 1024;
@@ -124,6 +126,10 @@ pub struct VolumeIndex {
     sizes: Vec<u32>,
     /// File record -> size, for sizes of `LARGE` and more.
     large: HashMap<u32, u64>,
+    /// NTFS gives room in units of so many bytes.
+    unit: u64,
+    /// File record -> room taken, where it does not follow from the size.
+    on_disk: HashMap<u32, u64>,
     /// MFT record number -> first entry.
     by_record: Vec<u32>,
     /// Entry -> next entry of the same file, for files with several links.
@@ -160,6 +166,8 @@ impl VolumeIndex {
             modified: Vec::new(),
             sizes: Vec::new(),
             large: HashMap::new(),
+            unit: 4096,
+            on_disk: HashMap::new(),
             by_record: Vec::new(),
             next_link: HashMap::new(),
             rights: HashMap::new(),
@@ -200,7 +208,7 @@ impl VolumeIndex {
                 + self.by_record.capacity())
             // Two u32 and a control byte per slot.
             + 9 * (self.next_link.capacity() + self.rights.capacity())
-            + 17 * self.large.capacity()
+            + 17 * (self.large.capacity() + self.on_disk.capacity())
             + self.for_people.get().map_or(0, |f| 8 * f.0.capacity())
             + 25 * self.odd_names.capacity()
             + self.odd_names.values().map(|n| n.len()).sum::<usize>()
@@ -215,6 +223,7 @@ impl VolumeIndex {
         self.modified.shrink_to_fit();
         self.sizes.shrink_to_fit();
         self.large.shrink_to_fit();
+        self.on_disk.shrink_to_fit();
         self.folded.shrink_to_fit();
         self.offsets.shrink_to_fit();
         self.records.shrink_to_fit();
@@ -255,6 +264,46 @@ impl VolumeIndex {
         }
         if self.entry_of(record).is_some_and(|e| self.is_dir(e)) {
             self.folder_changed(record, before);
+        }
+    }
+
+    pub fn set_unit(&mut self, bytes: u64) {
+        self.unit = bytes.max(1);
+    }
+
+    /// Windows tells some sizes to the byte.
+    pub fn in_units(&self, bytes: u64) -> u64 {
+        bytes.next_multiple_of(self.unit)
+    }
+
+    /// Room a file takes on the drive.
+    pub fn on_disk(&self, entry: usize) -> u64 {
+        if self.flags[entry] & IN_RECORD != 0 {
+            return 0;
+        }
+        match self.on_disk.get(&self.records[entry]) {
+            Some(&bytes) => bytes,
+            None => self.size(entry).next_multiple_of(self.unit),
+        }
+    }
+
+    /// Call after `set_details`, as only what does not follow from the size is
+    /// kept. Ignores unknown files.
+    pub fn set_on_disk(&mut self, record: u32, bytes: u64) {
+        let Some(first) = self.entry_of(record) else {
+            return;
+        };
+        let in_record = bytes == 0 && self.size(first) > 0;
+        if in_record || bytes == self.size(first).next_multiple_of(self.unit) {
+            self.on_disk.remove(&record);
+        } else {
+            self.on_disk.insert(record, bytes);
+        }
+        let mut next = Some(first);
+        while let Some(entry) = next {
+            self.flags[entry] &= !IN_RECORD;
+            self.flags[entry] |= if in_record { IN_RECORD } else { 0 };
+            next = self.next_link.get(&(entry as u32)).map(|&e| e as usize);
         }
     }
 
@@ -322,14 +371,15 @@ impl VolumeIndex {
         if old.len() == links.len() && links.iter().all(|l| old.iter().any(|&e| same(self, e, l))) {
             return;
         }
-        let details = old.first().map(|&e| self.details(e));
+        let details = old.first().map(|&e| (self.details(e), self.on_disk(e)));
         let before = self.was_for_people(record);
         self.remove(record);
         for (parent, name) in links {
             self.add_link(record, *parent, name, is_dir);
         }
-        if let Some(details) = details {
+        if let Some((details, on_disk)) = details {
             self.set_details(record, details);
+            self.set_on_disk(record, on_disk);
         }
         if is_dir {
             self.folder_changed(record, before);
@@ -366,7 +416,7 @@ impl VolumeIndex {
         } else {
             let other = first as usize;
             (modified, size) = (self.modified[other], self.sizes[other]);
-            hidden = self.flags[other] & HIDDEN;
+            hidden = self.flags[other] & (HIDDEN | IN_RECORD);
             let after = self.next_link.insert(first, entry);
             if let Some(after) = after {
                 self.next_link.insert(entry, after);
@@ -419,6 +469,7 @@ impl VolumeIndex {
     pub fn remove(&mut self, record: u32) {
         self.rights.remove(&record);
         self.large.remove(&record);
+        self.on_disk.remove(&record);
         let links: Vec<usize> = self.links(record).collect();
         for &e in &links {
             self.kill(e);
@@ -465,6 +516,7 @@ impl VolumeIndex {
 
     pub fn compact(&mut self) {
         let mut fresh = Self::new(std::mem::take(&mut self.root));
+        fresh.unit = self.unit;
         fresh.folded.reserve(self.folded.len());
         fresh.capitals.reserve(self.capitals.len());
         for e in 0..self.slots() {
@@ -476,6 +528,7 @@ impl VolumeIndex {
                     self.is_dir(e),
                 );
                 fresh.set_details(self.records[e], self.details(e));
+                fresh.set_on_disk(self.records[e], self.on_disk(e));
             }
         }
         fresh.rights = std::mem::take(&mut self.rights);
@@ -626,6 +679,34 @@ impl VolumeIndex {
         })
     }
 
+    /// This folder and all below it.
+    pub fn folders_below(&self, top: u32) -> Folders {
+        let mut below = Folders::default();
+        let mut known = Folders::default();
+        below.set(top, true);
+        known.set(top, true);
+        known.set(ROOT_RECORD, true);
+        let mut path = Vec::new();
+        for e in (0..self.slots()).filter(|&e| self.flags[e] & (DIR | DEAD) == DIR) {
+            let mut folder = self.records[e];
+            let found = loop {
+                if known.contains(folder) {
+                    break below.contains(folder);
+                }
+                path.push(folder);
+                match self.entry_of(folder) {
+                    Some(e) if path.len() < MAX_DEPTH => folder = self.parents[e],
+                    _ => break false,
+                }
+            };
+            for folder in path.drain(..) {
+                known.set(folder, true);
+                below.set(folder, found);
+            }
+        }
+        below
+    }
+
     /// Keeps `folders_for_people` right after a folder was added or changed.
     /// `before` is what it said when the folder was known already.
     fn folder_changed(&mut self, folder: u32, before: Option<bool>) {
@@ -729,6 +810,66 @@ impl VolumeIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembers_the_room_files_take() {
+        let mut v = VolumeIndex::new("C:\\");
+        let details = |size| Details {
+            size,
+            ..Default::default()
+        };
+        let of = |v: &VolumeIndex, record| v.entry_of(record).map(|e| v.on_disk(e));
+        for (record, size) in [(20, 5000), (21, 300), (22, 1 << 40), (23, 0)] {
+            v.upsert(record, ROOT_RECORD, &format!("{record}"), false);
+            v.set_details(record, details(size));
+        }
+        assert_eq!(of(&v, 20), Some(8192), "follows from the size");
+        v.set_on_disk(20, 8192);
+        v.set_on_disk(21, 0);
+        v.set_on_disk(22, 4096);
+        v.set_on_disk(23, 65536); // Only a stream with a name.
+        assert_eq!(v.on_disk.len(), 2);
+        let all = |v: &VolumeIndex| [20, 21, 22, 23].map(|record| of(v, record).unwrap());
+        let expected = [8192, 0, 4096, 65536];
+        assert_eq!(all(&v), expected);
+        // Kept with other names, another folder, and when cleaning up.
+        v.add_link(21, ROOT_RECORD, "second", false);
+        assert!(v.links(21).all(|e| v.on_disk(e) == 0));
+        for record in [21, 22] {
+            v.upsert(record, ROOT_RECORD, "renamed", false);
+        }
+        assert_eq!(all(&v), expected);
+        v.compact();
+        assert_eq!(all(&v), expected);
+        // It has grown, and later its number is used again.
+        v.set_details(21, details(5000));
+        v.set_on_disk(21, 8192);
+        assert_eq!(of(&v, 21), Some(8192));
+        v.remove(22);
+        v.upsert(22, ROOT_RECORD, "new", false);
+        assert_eq!(of(&v, 22), Some(0));
+    }
+
+    #[test]
+    fn knows_the_folders_below() {
+        let mut v = VolumeIndex::new("C:\\");
+        for (record, parent) in [
+            (32, 31),
+            (31, 30),
+            (30, ROOT_RECORD),
+            (40, ROOT_RECORD),
+            (50, 99),
+        ] {
+            v.upsert(record, parent, "folder", true);
+        }
+        let below = |top| {
+            let below = v.folders_below(top);
+            [30, 31, 32, 40, 50].map(|folder| below.contains(folder))
+        };
+        assert_eq!(below(31), [false, true, true, false, false]);
+        assert_eq!(below(ROOT_RECORD), [true, true, true, true, false]);
+        assert_eq!(below(50), [false, false, false, false, true]);
+    }
 
     fn sample() -> VolumeIndex {
         let mut v = VolumeIndex::new("C:\\");

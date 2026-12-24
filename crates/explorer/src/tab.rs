@@ -1,6 +1,7 @@
 //! One tab: an open folder with its own history, selection and order.
 
 mod edit;
+mod map;
 mod search;
 mod sizes;
 
@@ -15,7 +16,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, ElementExt as _, FocusableExt as _, Icon, IconName,
-    Sizable as _, h_flex, v_flex,
+    Selectable as _, Sizable as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -35,6 +36,7 @@ use crate::table::{self, Content, Files, Hits, LOADING_DELAY, Widths};
 use crate::thumbs::Thumbs;
 use crate::views::Views;
 use edit::Changes;
+use map::Mapping;
 use search::{Searching, Select};
 use sizes::FolderSizes;
 
@@ -75,6 +77,7 @@ pub struct FolderTab {
     wheel: f32,
     /// The files as tiles, if that is how they are shown.
     grid: Option<Entity<Grid>>,
+    mapping: Mapping,
     /// Only alive while the mouse draws it.
     frame: WeakEntity<Frame>,
     /// Where the mouse was pressed, as a drag is only noticed later.
@@ -225,6 +228,7 @@ impl FolderTab {
             wheel: 0.,
             views,
             grid: None,
+            mapping: Mapping::default(),
             frame: WeakEntity::new_invalid(),
             pressed: Point::default(),
             renaming: None,
@@ -269,7 +273,10 @@ impl FolderTab {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.table.focus_handle(cx).focus(window, cx);
+        match self.map() {
+            Some(map) => map.focus_handle(cx).focus(window, cx),
+            None => self.table.focus_handle(cx).focus(window, cx),
+        }
     }
 
     /// Tabs coming into view check their folder at once.
@@ -305,7 +312,7 @@ impl FolderTab {
                     if cx.background_executor().spawn(check).await != listed {
                         let _ = this.update(cx, |this, cx| {
                             if this.load.is_none() && this.location.path() == Some(&path) {
-                                this.reload(cx);
+                                this.reload_list(cx);
                             }
                         });
                     }
@@ -315,7 +322,7 @@ impl FolderTab {
         })
     }
 
-    /// Passes changed drives on to tr!("This PC", "Dieser PC"), if that is open.
+    /// Passes changed drives on to "This PC", if that is open.
     fn show_drives(&mut self, cx: &mut Context<Self>) {
         if self.location == Location::ThisPc {
             let selected = self.selected_names(cx);
@@ -419,6 +426,7 @@ impl FolderTab {
                 self.start_load(path, target.selected.map(|name| vec![name]), true, cx);
             }
         }
+        self.follow_map(window, cx);
         cx.emit(TabEvent::Moved);
     }
 
@@ -442,6 +450,7 @@ impl FolderTab {
 
     /// Tiles or the list, also the next time.
     pub fn show_tiles(&mut self, tiles: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_map(false, window, cx);
         let location = &self.location;
         let saved = self.views.update(cx, |views, _| views.set(location, tiles));
         self.report_view(saved, cx);
@@ -468,7 +477,7 @@ impl FolderTab {
     /// Larger or smaller tiles. The list comes before the smallest ones.
     pub fn zoom(&mut self, larger: bool, window: &mut Window, cx: &mut Context<Self>) {
         // It would lose what was typed so far.
-        if self.is_renaming() {
+        if self.is_renaming() || self.map().is_some() {
             return;
         }
         let size = self.views.read(cx).size;
@@ -608,6 +617,11 @@ impl FolderTab {
 
     /// Reads the open folder again, keeping selection and scroll position.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_list(cx);
+        self.reload_map(false, cx);
+    }
+
+    fn reload_list(&mut self, cx: &mut Context<Self>) {
         match self.location.clone() {
             Location::ThisPc => self.drives.update(cx, |drives, cx| drives.reload(cx)),
             Location::Search(_) | Location::Recent => self.search(Select::AsBefore, cx),
@@ -718,8 +732,17 @@ impl FolderTab {
     }
 
     fn open_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_target(self.target(row, cx), window, cx);
+    }
+
+    fn open_target(
+        &mut self,
+        target: Option<(PathBuf, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.clear_message();
-        match self.target(row, cx) {
+        match target {
             Some((path, true)) => self.go_to(Location::Folder(path), window, cx),
             Some((path, false)) => self.open_file(path, cx),
             None => {}
@@ -727,14 +750,14 @@ impl FolderTab {
     }
 
     pub fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = self.table.read(cx).selected_row() {
-            self.open_row(row, window, cx);
+        let target = self.chosen(cx);
+        if target.is_some() {
+            self.open_target(target, window, cx);
         }
     }
 
     pub fn selected_folder(&self, cx: &App) -> Option<Location> {
-        let row = self.table.read(cx).selected_row()?;
-        let (path, is_dir) = self.target(row, cx)?;
+        let (path, is_dir) = self.chosen(cx)?;
         is_dir.then_some(Location::Folder(path))
     }
 
@@ -755,6 +778,8 @@ impl FolderTab {
         if self.location.path().is_none() {
             return;
         }
+        // Only the list is filtered.
+        self.show_map(false, window, cx);
         if self.filter.is_none() {
             let hint = tr!("Filter folder", "Ordner filtern");
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
@@ -840,6 +865,9 @@ impl FolderTab {
 
     /// Path and details of the selected entry in a folder.
     pub fn selected_file(&self, cx: &App) -> Option<(Subject, String)> {
+        if self.map().is_some() {
+            return None;
+        }
         let table = self.table.read(cx);
         let Content::Folder(listing) = &table.delegate().content else {
             return None;
@@ -891,9 +919,12 @@ impl FolderTab {
     /// The selected files, or the open folder.
     pub fn copy_path(&mut self, cx: &mut Context<Self>) {
         let rows = self.table.read(cx).selected_rows(cx).into_iter();
-        let mut paths: Vec<_> = rows
-            .filter_map(|row| Some(self.target(row, cx)?.0))
-            .collect();
+        let mut paths: Vec<_> = match self.map() {
+            Some(_) => self.chosen(cx).into_iter().map(|(path, _)| path).collect(),
+            None => rows
+                .filter_map(|row| Some(self.target(row, cx)?.0))
+                .collect(),
+        };
         if paths.is_empty() {
             paths.extend(self.location.path().map(Path::to_owned));
         }
@@ -1024,7 +1055,7 @@ impl FolderTab {
             let _ = this.update_in(cx, |this, window, cx| {
                 if is_file {
                     this.address = None;
-                    this.table.focus_handle(cx).focus(window, cx);
+                    this.focus(window, cx);
                     this.open_file(path, cx);
                 } else {
                     this.go_to(location, window, cx);
@@ -1176,6 +1207,20 @@ impl FolderTab {
                         }
                     })),
                 )
+                .when(self.has_map(), |bar| {
+                    let tip = tr!(
+                        "What takes up room here? (Ctrl+Shift+M)",
+                        "Was belegt hier Platz? (Strg+Umschalt+M)"
+                    );
+                    bar.child(
+                        button("map", IconName::Search, tip)
+                            .icon(gpui_kit::assets::IconName::ChartPie)
+                            .selected(self.map().is_some())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_map(window, cx)),
+                            ),
+                    )
+                })
                 .child(
                     button(
                         "terminal",
@@ -1333,7 +1378,15 @@ impl FolderTab {
             },
             _ => String::new(),
         };
-        let count = match table.selected_row_count(cx) {
+        let selected = match self.map() {
+            Some(_) => 0,
+            None => table.selected_row_count(cx),
+        };
+        let count = match selected {
+            _ if self.map().is_some() => {
+                let map = self.map().map(|map| map.read(cx).status());
+                map.unwrap_or_default()
+            }
             0 | 1 => count,
             selected if count.is_empty() => {
                 trf!("{} selected", "{} markiert", group_digits(selected))
@@ -1354,7 +1407,7 @@ impl FolderTab {
             .border_t_1()
             .border_color(cx.theme().border)
             .children(self.render_progress(cx))
-            .child(count)
+            .child(div().min_w_0().truncate().child(count))
             .when_some(self.differences, |bar, (missing, changed)| {
                 let text = if missing + changed == 0 {
                     tr!("No differences", "Keine Unterschiede").into()
@@ -1409,8 +1462,9 @@ impl Render for FolderTab {
                         .child(Input::new(input).small()),
                 )
             })
-            .child(
-                list.child(
+            .child(match self.map() {
+                Some(map) => list.child(map.clone()),
+                None => list.child(
                     div()
                         .relative()
                         .size_full()
@@ -1450,7 +1504,7 @@ impl Render for FolderTab {
                             });
                         }),
                 ),
-            )
+            })
             .child(self.render_status(cx))
     }
 }

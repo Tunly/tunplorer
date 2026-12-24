@@ -1,7 +1,7 @@
 //! What goes through the pipe: a length, then that many bytes. Numbers are
 //! little-endian, text is UTF-8 with its length in front.
 //!
-//! There are only three requests, and all of them only read.
+//! There are only a few requests, and all of them only read.
 
 use std::io::{self, Read, Write};
 
@@ -14,6 +14,8 @@ const STATUS: u8 = 1;
 const SEARCH: u8 = 2;
 /// Services from before this request hang up when they get it.
 const SIZES: u8 = 3;
+/// The same as for `SIZES`.
+const MAP: u8 = 4;
 
 pub const MAX_LIMIT: u16 = 1000;
 /// Enough for the longest path.
@@ -31,6 +33,10 @@ pub enum Request {
     Sizes {
         folder: String,
     },
+    /// What takes the most room anywhere below this folder.
+    Map {
+        folder: String,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -38,6 +44,7 @@ pub enum Answer {
     Status(Vec<DriveStatus>),
     Hits(Hits),
     Sizes(Sizes),
+    Map(Map),
     /// For example a filter that does not exist.
     Rejected(String),
 }
@@ -54,6 +61,29 @@ pub struct Hits {
 pub struct Sizes {
     /// Names and sizes. Folders the user may not open are left out.
     pub folders: Vec<(String, u64)>,
+    /// The drive is still being read, so ask again later.
+    pub reading: bool,
+}
+
+/// A file or folder on the map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapItem {
+    /// Place in the list of the folder it lies in, always before its own.
+    /// `None` if it lies directly in the mapped folder.
+    pub parent: Option<u32>,
+    pub name: String,
+    pub is_dir: bool,
+    /// Room taken on the drive, with everything in it.
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Map {
+    /// Room taken by everything, also by what is left out for being small or
+    /// because the user may not open its folder.
+    pub size: u64,
+    /// The largest first.
+    pub items: Vec<MapItem>,
     /// The drive is still being read, so ask again later.
     pub reading: bool,
 }
@@ -121,6 +151,10 @@ impl Request {
                 out.push(SIZES);
                 put_text(&mut out, folder);
             }
+            Self::Map { folder } => {
+                out.push(MAP);
+                put_text(&mut out, folder);
+            }
         }
         out
     }
@@ -141,6 +175,9 @@ impl Request {
                 Self::Search { query, limit }
             }
             SIZES => Self::Sizes {
+                folder: data.text()?,
+            },
+            MAP => Self::Map {
                 folder: data.text()?,
             },
             _ => return Err(invalid()),
@@ -195,6 +232,18 @@ impl Answer {
                 for (name, size) in &answer.folders {
                     put_text(&mut out, name);
                     out.extend(size.to_le_bytes());
+                }
+            }
+            Self::Map(map) => {
+                out.push(MAP);
+                out.push(map.reading.into());
+                out.extend(map.size.to_le_bytes());
+                out.extend((map.items.len() as u32).to_le_bytes());
+                for item in &map.items {
+                    out.extend(item.parent.unwrap_or(u32::MAX).to_le_bytes());
+                    out.push(item.is_dir.into());
+                    out.extend(item.size.to_le_bytes());
+                    put_text(&mut out, &item.name);
                 }
             }
         }
@@ -259,6 +308,28 @@ impl Answer {
                 }
                 Self::Sizes(Sizes { folders, reading })
             }
+            MAP => {
+                let (reading, size) = (data.bool()?, data.u64()?);
+                let mut items: Vec<MapItem> = Vec::new();
+                for own in 0..data.u32()? {
+                    let parent = Some(data.u32()?).filter(|&parent| parent != u32::MAX);
+                    let is_folder = |parent: u32| parent < own && items[parent as usize].is_dir;
+                    if !parent.is_none_or(is_folder) {
+                        return Err(invalid());
+                    }
+                    items.push(MapItem {
+                        parent,
+                        is_dir: data.bool()?,
+                        size: data.u64()?,
+                        name: data.text()?,
+                    });
+                }
+                Self::Map(Map {
+                    size,
+                    items,
+                    reading,
+                })
+            }
             _ => return Err(invalid()),
         };
         data.end()?;
@@ -310,7 +381,10 @@ mod tests {
         let query = "Übersicht in:\"C:\\x\"".to_owned();
         let folder = "C:\\Ä".to_owned();
         let search = Request::Search { query, limit: 200 };
-        vec![Request::Status, search, Request::Sizes { folder }]
+        let map = Request::Map {
+            folder: folder.clone(),
+        };
+        vec![Request::Status, search, Request::Sizes { folder }, map]
     }
 
     #[test]
@@ -337,6 +411,12 @@ mod tests {
             },
             folder_rights: 0,
         };
+        let item = |parent, name: &str, is_dir| MapItem {
+            parent,
+            name: name.into(),
+            is_dir,
+            size: 5 << 32,
+        };
         let answers = [
             Answer::Status(vec![
                 status(State::Reading),
@@ -352,6 +432,11 @@ mod tests {
                 folders: vec![("ä".into(), 5 << 32), ("b".into(), 0)],
                 reading: true,
             }),
+            Answer::Map(Map {
+                size: 6 << 32,
+                items: vec![item(None, "ä", true), item(Some(0), "b.txt", false)],
+                reading: true,
+            }),
             Answer::Rejected("bad".into()),
         ];
         for answer in answers {
@@ -359,6 +444,29 @@ mod tests {
             send_answer(&mut pipe, &answer).unwrap();
             assert_eq!(receive_answer(&mut pipe.as_slice()).unwrap(), answer);
         }
+    }
+
+    #[test]
+    fn items_must_lie_in_a_folder_before_them() {
+        let read = |parent, is_dir| {
+            let item = |parent, is_dir| MapItem {
+                parent,
+                name: "x".into(),
+                is_dir,
+                size: 1,
+            };
+            let map = Map {
+                items: vec![item(None, is_dir), item(parent, false)],
+                ..Default::default()
+            };
+            let mut pipe = Vec::new();
+            send_answer(&mut pipe, &Answer::Map(map)).unwrap();
+            receive_answer(&mut pipe.as_slice())
+        };
+        assert!(read(Some(0), true).is_ok());
+        assert!(read(Some(0), false).is_err(), "in a file");
+        assert!(read(Some(1), true).is_err(), "in itself");
+        assert!(read(Some(7), true).is_err(), "nowhere");
     }
 
     #[test]

@@ -16,12 +16,13 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BusTypeAta, BusTypeAtapi, BusTypeNvme, BusTypeRAID, BusTypeSas, BusTypeSata, BusTypeScsi,
-    BusTypeSpaces, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_NOTIFY_CHANGE_ATTRIBUTES,
-    FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
-    FILE_NOTIFY_CHANGE_SIZE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FileIdType, FindCloseChangeNotification, FindFirstChangeNotificationW,
-    FindNextChangeNotification, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    BusTypeSpaces, CreateFileW, FILE_COMPRESSION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0,
+    FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
+    FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileCompressionInfo, FileIdType,
+    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+    GetDriveTypeW, GetFileInformationByHandleEx, GetLogicalDrives, GetVolumeInformationW,
     OPEN_EXISTING, OpenFileById,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
@@ -290,6 +291,17 @@ impl Volume {
         Ok(data.MftValidDataLength as u64 / u64::from(data.BytesPerFileRecordSegment.max(1)))
     }
 
+    /// Room is given to files in units of so many bytes.
+    pub fn unit(&mut self) -> io::Result<u64> {
+        let written = self.control::<()>(FSCTL_GET_NTFS_VOLUME_DATA, None)?;
+        if written < size_of::<NTFS_VOLUME_DATA_BUFFER>() {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        // SAFETY: size checked, buffer is 8-byte aligned, plain integers only.
+        let data = unsafe { &*self.buffer.as_ptr().cast::<NTFS_VOLUME_DATA_BUFFER>() };
+        Ok(data.BytesPerCluster.into())
+    }
+
     /// Lets Windows read these records in one go, much faster than it does for
     /// single records. They then come from the file cache. The list itself is
     /// not used, as it names only one link of each file.
@@ -353,6 +365,23 @@ impl Volume {
     pub fn size(&self, reference: u64) -> Option<u64> {
         let file = self.open_file(reference).ok()??;
         file.metadata().ok().map(|m| m.len())
+    }
+
+    /// Room a file takes, asked from Windows. Without streams that have a name.
+    pub fn on_disk(&self, reference: u64) -> Option<u64> {
+        let file = self.open_file(reference).ok()??;
+        // SAFETY: plain struct that may be zero; the handle is valid, and the
+        // size of the struct is passed with it.
+        unsafe {
+            let mut info: FILE_COMPRESSION_INFO = std::mem::zeroed();
+            let known = GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileCompressionInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_COMPRESSION_INFO>() as u32,
+            );
+            (known != 0).then_some(info.CompressedFileSize as u64)
+        }
     }
 
     /// Opens a file for its details only, or `None` if it is gone.

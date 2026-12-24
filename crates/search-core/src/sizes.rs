@@ -14,8 +14,18 @@ pub struct FolderSizes {
 }
 
 impl FolderSizes {
-    /// Goes through the whole index once.
+    /// By the length of the files.
     pub fn of(index: &VolumeIndex) -> Self {
+        Self::adding_up(index, |e| index.size(e))
+    }
+
+    /// By the room they take on the drive.
+    pub fn on_disk(index: &VolumeIndex) -> Self {
+        Self::adding_up(index, |e| index.on_disk(e))
+    }
+
+    /// Goes through the whole index once.
+    fn adding_up(index: &VolumeIndex, size_of: impl Fn(usize) -> u64) -> Self {
         let mut folders = Folders::default();
         folders.set(ROOT_RECORD, true);
         let live = || (0..index.slots()).filter(|&e| index.is_live(e));
@@ -46,7 +56,7 @@ impl FolderSizes {
             };
             if !index.is_dir(e) {
                 let sum = &mut this.sums[folder];
-                *sum = sum.wrapping_add(index.details(e).size);
+                *sum = sum.wrapping_add(size_of(e));
             } else if let Some(own) = this.number(index.record(e)) {
                 parents[own] = folder as u32;
                 open_below[folder] += 1;
@@ -58,7 +68,7 @@ impl FolderSizes {
         // Sums may be below zero until the folders below have been added.
         let mut seen = vec![NONE; count];
         for record in index.with_several_links() {
-            let size = index.entry_of(record).map_or(0, |e| index.details(e).size);
+            let size = index.entry_of(record).map_or(0, &size_of);
             for parent in index.parents_of(record) {
                 let mut folder = this.number(parent).map_or(NONE, |f| f as u32);
                 while folder != NONE {

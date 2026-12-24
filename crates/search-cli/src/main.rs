@@ -13,6 +13,7 @@ use search_core::index::{Details, ROOT_RECORD, VolumeIndex};
 use search_core::ntfs;
 use search_core::query::{self, Query, Results};
 use search_core::sizes::FolderSizes;
+use windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW;
 
 const USAGE: &str = "\
 search-cli                      build the index, then search interactively
@@ -325,6 +326,45 @@ fn details(data: &fs::Metadata) -> Details {
     }
 }
 
+/// Room a file takes, as Windows tells it. Without streams that have a name.
+fn room(path: &str) -> Option<u64> {
+    let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    let mut high = 0;
+    // SAFETY: a terminated path and a valid pointer.
+    let low = unsafe { GetCompressedFileSizeW(path.as_ptr(), &mut high) };
+    // The same value can be a size, but hardly ever is.
+    (low != u32::MAX).then_some((u64::from(high) << 32) | u64::from(low))
+}
+
+fn compare_room(on_disk: &HashMap<String, u64>) {
+    // Windows gives the exact number of bytes, and small files that lie in
+    // their record have a size there as well.
+    const UNIT: u64 = 4096;
+    let (mut compared, mut ours, mut theirs) = (0, 0u64, 0u64);
+    let mut wrong = Vec::new();
+    for (path, &found) in on_disk {
+        let Some(told) = room(path) else { continue };
+        let expected = match found {
+            0 if told < 1024 => 0,
+            _ => told.next_multiple_of(UNIT),
+        };
+        compared += 1;
+        ours += found;
+        theirs += expected;
+        if found != expected {
+            wrong.push((found.abs_diff(expected), path, found, expected));
+        }
+    }
+    wrong.sort_by(|a, b| b.cmp(a));
+    println!(
+        "Room on disk: {ours} bytes, by Windows {theirs}; {} of {compared} differ",
+        wrong.len()
+    );
+    for (_, path, found, expected) in wrong.iter().take(15) {
+        println!("  {path}: {found} instead of {expected}");
+    }
+}
+
 fn drive_letter(path: &str) -> Result<char, String> {
     match path.as_bytes() {
         [letter, b':', ..] => Ok(letter.to_ascii_uppercase() as char),
@@ -463,11 +503,15 @@ fn verify(folder: &str) -> Result<(), String> {
         .ok_or("folder is not in the index")?;
     let mut indexed = HashSet::new();
     let mut known = HashMap::new();
+    let mut on_disk = HashMap::new();
     index.scan(b"", 0..index.slots(), |e| {
         if index.is_below(e, root)
             && let Some(path) = index.path(e)
         {
             known.insert(path.clone(), index.details(e));
+            if !index.is_dir(e) {
+                on_disk.insert(path.clone(), index.on_disk(e));
+            }
             indexed.insert(path);
         }
     });
@@ -509,6 +553,7 @@ fn verify(folder: &str) -> Result<(), String> {
         .take(10)
         .for_each(|p| println!("  {folder_text}{p}"));
     drop(index);
+    compare_room(&on_disk);
     let mut wrong = Vec::new();
     let mut compared = 0;
     for (path, found) in &known {

@@ -9,6 +9,7 @@ mod blockers;
 mod change;
 mod clipboard;
 mod content;
+mod disk_map;
 mod drag;
 mod drag_out;
 mod drives;
@@ -52,6 +53,7 @@ gpui_kit::assets::icon_assets!(
     MoreIcons,
     [
         ArrowUpDown,
+        ChartPie,
         Clock,
         Cloud,
         FolderPlus,

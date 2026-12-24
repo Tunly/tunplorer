@@ -110,7 +110,7 @@ impl Location {
         )
     }
 
-    /// The way here from tr!("This PC", "Dieser PC"), as label and target of each step.
+    /// The way here from "This PC", as label and target of each step.
     pub fn trail(&self) -> Vec<(String, Location)> {
         let mut steps = vec![(Self::ThisPc.title(), Self::ThisPc)];
         let Some(path) = self.path() else {

@@ -1,12 +1,15 @@
 //! Parsing of raw MFT file records, which hold every hard link of a file.
 
 const TYPE_STANDARD_INFORMATION: u32 = 0x10;
+const TYPE_ATTRIBUTE_LIST: u32 = 0x20;
 const TYPE_FILE_NAME: u32 = 0x30;
 const TYPE_DATA: u32 = 0x80;
 const TYPE_END: u32 = u32::MAX;
 const FLAG_DIRECTORY: u16 = 2;
 /// Name space of 8.3 aliases such as `PROGRA~1`.
 const NAMESPACE_DOS: u8 = 2;
+/// Compressed or with gaps: takes less room than its length.
+const SAVES_ROOM: u16 = 0x8001;
 const ATTRIBUTE_HIDDEN: u32 = 2;
 /// Seconds between 1601, where file times start, and 1970.
 const EPOCH: u64 = 11_644_473_600;
@@ -23,6 +26,11 @@ pub struct FileRecord {
     pub hidden: bool,
     /// `None` for folders, and if another record holds it.
     pub size: Option<u64>,
+    /// Room taken on the drive by all contents that this record tells about,
+    /// 0 for those that fit into the record itself.
+    pub on_disk: u64,
+    /// Other records tell about the rest.
+    pub in_parts: bool,
 }
 
 fn field<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
@@ -103,6 +111,14 @@ fn each_attribute(
             if u32_at(attribute, 16)? >= 56 {
                 record.rights = u32_at(value, 52)?;
             }
+        }
+        record.in_parts |= kind == TYPE_ATTRIBUTE_LIST;
+        // Only the first part of any contents tells the room they take.
+        if kind == TYPE_DATA && attribute[8] != 0 && u64_at(attribute, 16)? == 0 {
+            // The second number is only there if they differ.
+            let saves = u16_at(attribute, 12)? & SAVES_ROOM != 0 && u16_at(attribute, 32)? >= 72;
+            let room = u64_at(attribute, if saves { 64 } else { 40 })?;
+            record.on_disk = record.on_disk.saturating_add(room);
         }
         // The contents have no name; other streams of the file do.
         if kind == TYPE_DATA && attribute[9] == 0 {
@@ -219,6 +235,7 @@ mod tests {
             out[4..8].copy_from_slice(&72u32.to_le_bytes());
             out[8] = 1;
             out[16..24].copy_from_slice(&first.to_le_bytes());
+            out[40..48].copy_from_slice(&size.next_multiple_of(4096).to_le_bytes());
             out[48..56].copy_from_slice(&size.to_le_bytes());
             out
         };
@@ -232,6 +249,18 @@ mod tests {
         let file = read(&[contents(0, 5 << 32), stream.clone()]);
         assert_eq!((file.modified, file.hidden), (1_700_000_000, true));
         assert_eq!(file.size, Some(5 << 32));
+        assert_eq!((file.on_disk, file.in_parts), (5 << 32, false));
+        // Compressed contents tell the room they really take, and streams with
+        // a name take room as well.
+        let mut compressed = contents(0, 9000);
+        compressed[12] = 1;
+        compressed[32] = 72;
+        compressed[64..72].copy_from_slice(&4096u64.to_le_bytes());
+        let mut named = contents(0, 1);
+        named[9] = 4;
+        let file = read(&[attribute(TYPE_ATTRIBUTE_LIST, &[0; 8]), compressed, named]);
+        assert_eq!(file.size, Some(9000));
+        assert_eq!((file.on_disk, file.in_parts), (2 * 4096, true));
         // Later parts of the contents and other streams say nothing.
         assert_eq!(read(&[contents(9, 1), stream]).size, None);
         assert_eq!(unix_seconds(0), 0);

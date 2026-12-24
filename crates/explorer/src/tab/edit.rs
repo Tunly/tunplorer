@@ -65,7 +65,15 @@ fn is_gone(path: &Path) -> bool {
 
 impl FolderTab {
     fn selected_paths(&self, cx: &App) -> Vec<PathBuf> {
-        table::selected_paths(self.table.read(cx), cx)
+        match self.map() {
+            Some(map) => map
+                .read(cx)
+                .selected()
+                .map(|(path, _)| path)
+                .into_iter()
+                .collect(),
+            None => table::selected_paths(self.table.read(cx), cx),
+        }
     }
 
     pub fn copy_files(&mut self, cut: bool, cx: &mut Context<Self>) {
@@ -140,7 +148,7 @@ impl FolderTab {
             elements(items.len())
         );
         let names = items.iter().take(NAMED);
-        let hits = self.location.has_hits();
+        let hits = self.location.has_hits() || self.map().is_some();
         let names = names.map(|path| match path.file_name() {
             // Several hits may have the same name.
             Some(name) if !hits => name.to_string_lossy(),
@@ -177,6 +185,8 @@ impl FolderTab {
 
     pub fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(folder) = self.location.path().map(ToOwned::to_owned) {
+            // It gets its name in the list.
+            self.show_map(false, window, cx);
             self.change(Change::NewFolder(folder), None, window, cx);
         }
     }
@@ -337,6 +347,7 @@ impl FolderTab {
         let Some(folder) = self.location.path().map(ToOwned::to_owned) else {
             return;
         };
+        self.reload_map(true, cx);
         let here = outcome.results.iter();
         let here = here.filter(|path| path.parent() == Some(&folder));
         let names: Vec<OsString> = here
@@ -368,6 +379,9 @@ impl FolderTab {
 
     /// Lets the selected file be renamed in place.
     pub fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.map().is_some() {
+            return;
+        }
         let Content::Folder(listing) = &self.table.read(cx).delegate().content else {
             return;
         };

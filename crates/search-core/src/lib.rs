@@ -2,6 +2,7 @@
 
 pub mod filter;
 pub mod index;
+pub mod map;
 pub mod mft;
 pub mod query;
 pub mod sizes;

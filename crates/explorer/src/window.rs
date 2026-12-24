@@ -21,7 +21,7 @@ use crate::files;
 use crate::grid::TileSize;
 use crate::history::{History, Location, Visit};
 use crate::preview::Preview;
-use crate::search::{SizeSource, Source};
+use crate::search::{MapSource, SizeSource, Source};
 use crate::store::{Dock, PaneTabs, Session, Store};
 use crate::tab::{FolderTab, Shared, TabEvent};
 use crate::table::drive_icon;
@@ -69,6 +69,7 @@ actions!(
         OtherPane,
         ShowTiles,
         ShowList,
+        ToggleMap,
         ZoomIn,
         ZoomOut,
         ZoomReset
@@ -90,6 +91,7 @@ const REMEMBER_CLOSED: usize = 20;
 pub fn bind_keys(cx: &mut App) {
     // First, so that closing the filter comes before clearing the selection.
     crate::grid::bind_keys(cx);
+    crate::disk_map::bind_keys(cx);
     // Not while a name is edited within the list.
     let list = Some("(Explorer && !Renaming) > DataTable");
     let anywhere = Some(CONTEXT);
@@ -138,6 +140,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-tab", NextTab, anywhere),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, anywhere),
         KeyBinding::new("ctrl-shift-d", Split, anywhere),
+        KeyBinding::new("ctrl-shift-m", ToggleMap, anywhere),
         KeyBinding::new("ctrl-+", ZoomIn, anywhere),
         // The same key on other keyboards.
         KeyBinding::new("ctrl-=", ZoomIn, anywhere),
@@ -232,6 +235,13 @@ impl ExplorerWindow {
                 SizeSource::new(|_| None)
             } else {
                 SizeSource::service()
+            });
+        }
+        if !cx.has_global::<MapSource>() {
+            cx.set_global(if cfg!(test) {
+                MapSource::new(|_| Ok(Default::default()))
+            } else {
+                MapSource::service()
             });
         }
         if !cx.has_global::<PictureSource>() {
@@ -1114,6 +1124,9 @@ impl Render for ExplorerWindow {
                     tab.show_tiles(false, window, cx)
                 });
             }))
+            .on_action(cx.listener(|this, _: &ToggleMap, window, cx| {
+                this.in_tab(window, cx, FolderTab::toggle_map);
+            }))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
                 this.in_tab(window, cx, |tab, window, cx| tab.zoom(true, window, cx));
             }))
@@ -1160,7 +1173,7 @@ mod tests {
     use super::{ExplorerWindow, FolderTab, Location, SAVE_AFTER, Store, bind_keys};
     use crate::files::{Sort, SortBy};
     use crate::preview::Look;
-    use crate::search::{SizeSource, Source};
+    use crate::search::{MapSource, SizeSource, Source};
     use crate::table::Content;
     use crate::thumbs::{PictureSource, Thumb};
     use gpui_kit::{
@@ -1824,6 +1837,112 @@ mod tests {
         }
         hits.sort_by(|a, b| a.path.cmp(&b.path));
         hits
+    }
+
+    #[gpui_kit::test]
+    fn map_of_a_folder(cx: &mut TestAppContext) {
+        use index_service::protocol::{Map, MapItem};
+        let folder = crate::change::temp_dir().join(format!("explorer-map-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("videos").join("old")).unwrap();
+        for name in ["videos/large.mkv", "small.txt"] {
+            std::fs::write(folder.join(name), "x").unwrap();
+        }
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+            let (folder, asked) = (folder.clone(), asked.clone());
+            cx.set_global(MapSource::new(move |now| {
+                asked.lock().unwrap().push(now.to_owned());
+                let item = |parent, name: &str, is_dir, size| MapItem {
+                    parent,
+                    name: name.into(),
+                    is_dir,
+                    size,
+                };
+                let mut items = Vec::new();
+                if std::path::Path::new(now) == folder {
+                    items.push(item(None, "videos", true, 9000));
+                    if folder.join("videos/large.mkv").exists() {
+                        items.push(item(Some(0), "large.mkv", false, 8000));
+                    }
+                    items.push(item(None, "small.txt", false, 1000));
+                }
+                Ok(Map {
+                    size: 10_000,
+                    items,
+                    reading: false,
+                })
+            }));
+        });
+        let start = Some(Location::Folder(folder.clone()));
+        let (view, cx) = cx
+            .add_window_view(|window, cx| ExplorerWindow::new(start, Store::default(), window, cx));
+        settle(cx);
+        let selected = |cx: &mut VisualTestContext| {
+            let tab = tab(&view, cx);
+            tab.read_with(cx, |tab, cx| {
+                tab.map().and_then(|map| map.read(cx).selected())
+            })
+        };
+        let shown =
+            |cx: &mut VisualTestContext| tab(&view, cx).read_with(cx, |tab, _| tab.map().is_some());
+        cx.simulate_keystrokes("ctrl-shift-m");
+        settle(cx);
+        settle(cx);
+        assert!(shown(cx));
+        cx.simulate_keystrokes("down");
+        let large = folder.join("videos").join("large.mkv");
+        assert_eq!(selected(cx), Some((large.clone(), false)), "the largest");
+        cx.simulate_keystrokes("down down");
+        assert_eq!(selected(cx), Some((folder.join("small.txt"), false)));
+        cx.simulate_keystrokes("up ctrl-shift-c");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied, Some(format!("\"{}\"", large.display())));
+        cx.simulate_keystrokes("f2");
+        assert!(!tab(&view, cx).read_with(cx, |tab, _| tab.is_renaming()));
+
+        // The middle of the largest area.
+        cx.simulate_mouse_move(point(px(420.), px(300.)), None, Modifiers::default());
+        settle(cx);
+        let hovered = tab(&view, cx).read_with(cx, |tab, cx| tab.map()?.read(cx).hovered());
+        assert_eq!(hovered, Some(large.clone()));
+        click(MouseButton::Left, 420., 300., cx);
+        settle(cx);
+        assert_eq!(selected(cx), Some((large.clone(), false)));
+        // A change is shown a moment later, and nothing stays selected that is
+        // gone.
+        std::fs::remove_file(&large).unwrap();
+        tab(&view, cx).update(cx, |tab, cx| tab.others_changed(cx));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        settle(cx);
+        assert_eq!(selected(cx), None);
+
+        // It goes along to other folders, but not to a search or to This PC.
+        let videos = folder.join("videos");
+        let go = |to: Location, cx: &mut VisualTestContext| {
+            tab(&view, cx).update_in(cx, |tab, window, cx| tab.go_to(to, window, cx));
+            settle(cx);
+        };
+        go(Location::Folder(videos.clone()), cx);
+        assert!(shown(cx));
+        assert_eq!(
+            asked.lock().unwrap().last(),
+            videos.to_str().map(Into::into).as_ref()
+        );
+        go(Location::ThisPc, cx);
+        assert!(!shown(cx));
+        go(Location::Folder(folder.clone()), cx);
+        assert!(shown(cx));
+
+        // To the list, with the file selected.
+        cx.simulate_keystrokes("down");
+        tab(&view, cx).update_in(cx, |tab, window, cx| tab.show_in_folder(window, cx));
+        settle(cx);
+        assert!(!shown(cx));
+        let name = tab(&view, cx).read_with(cx, |tab, cx| tab.selected_name(cx));
+        assert_eq!(name, Some("small.txt".into()));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[gpui_kit::test]

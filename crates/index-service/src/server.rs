@@ -31,7 +31,7 @@ use windows_sys::Win32::System::Pipes::{
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::access::Access;
-use crate::protocol::{self, Answer, Hits, Request, Sizes};
+use crate::protocol::{self, Answer, Hits, Map, MapItem, Request, Sizes};
 use crate::{SERVICE_NAME, wide};
 
 /// Reading and writing, but not `FILE_CREATE_PIPE_INSTANCE`: nobody else may
@@ -39,6 +39,8 @@ use crate::{SERVICE_NAME, wide};
 pub(crate) const CLIENT_ACCESS: u32 =
     FILE_GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES;
 const MAX_CONNECTIONS: u32 = 64;
+/// More than fit on a screen in a readable way.
+const MAP_ITEMS: usize = 6000;
 
 /// Text form of an account's identifier.
 fn sid_text(sid: PSID) -> io::Result<String> {
@@ -251,6 +253,10 @@ fn serve(client: &mut File, engine: &Engine) -> io::Result<()> {
                 access.refresh();
                 Answer::Sizes(sizes(client, engine, &mut access, &folder))
             }
+            Request::Map { folder } => {
+                access.refresh();
+                Answer::Map(map(client, engine, &mut access, &folder))
+            }
         };
         protocol::send_answer(client, &answer)?;
     }
@@ -283,12 +289,109 @@ fn sizes(client: &File, engine: &Engine, access: &mut Access, folder: &str) -> S
     }
 }
 
+/// Empty in the same cases as `sizes`. Folders that the user may not open are
+/// left out, and with them everything below.
+fn map(client: &File, engine: &Engine, access: &mut Access, folder: &str) -> Map {
+    let Some(drive) = engine.drive_of(folder) else {
+        return Map::default();
+    };
+    let reading = drive.state() == State::Reading;
+    let found = drive.map(folder, MAP_ITEMS);
+    let Some(found) = found.filter(|map| access.may_open(client, &map.path, map.rights)) else {
+        return Map {
+            reading,
+            ..Default::default()
+        };
+    };
+    let allowed = |path: &str, rights| access.may_open(client, path, rights);
+    Map {
+        size: found.size,
+        items: only_allowed(found, allowed),
+        reading,
+    }
+}
+
+fn only_allowed(
+    map: search_core::map::Map,
+    mut allowed: impl FnMut(&str, u32) -> bool,
+) -> Vec<MapItem> {
+    let start = map.path.trim_end_matches('\\').to_owned();
+    // New places and paths of the folders that are shown.
+    let mut folders: Vec<Option<(u32, String)>> = Vec::with_capacity(map.items.len());
+    let mut items: Vec<MapItem> = Vec::new();
+    for item in map.items {
+        let own = items.len() as u32;
+        let above = match item.parent {
+            None => Some((None, &start)),
+            Some(parent) => folders[parent as usize]
+                .as_ref()
+                .map(|(at, path)| (Some(*at), path)),
+        };
+        let mut folder = None;
+        if let Some((parent, above)) = above {
+            if item.is_dir {
+                let path = format!("{above}\\{}", item.name);
+                folder = allowed(&path, item.rights).then_some((own, path));
+            }
+            if !item.is_dir || folder.is_some() {
+                items.push(MapItem {
+                    parent,
+                    name: item.name,
+                    is_dir: item.is_dir,
+                    size: item.size,
+                });
+            }
+        }
+        folders.push(folder);
+    }
+    items
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
 
     use super::*;
     use crate::client::Client;
+
+    #[test]
+    fn shows_nothing_from_locked_folders() {
+        let item = |parent, name: &str, is_dir, rights| search_core::map::Item {
+            parent,
+            name: name.into(),
+            is_dir,
+            size: 1,
+            rights,
+        };
+        let map = search_core::map::Map {
+            path: "C:\\".into(),
+            rights: 0,
+            size: 9,
+            items: vec![
+                item(None, "locked", true, 1),
+                item(Some(0), "inner", true, 2),
+                item(Some(1), "secret.txt", false, 0),
+                item(None, "open", true, 2),
+                item(Some(3), "sub", true, 2),
+                item(Some(4), "a.txt", false, 0),
+                item(None, "b.txt", false, 0),
+            ],
+        };
+        let mut asked = Vec::new();
+        let items = only_allowed(map, |path, rights| {
+            asked.push(path.to_owned());
+            rights != 1
+        });
+        let items: Vec<_> = items.iter().map(|i| (i.parent, i.name.as_str())).collect();
+        let expected = [
+            (None, "open"),
+            (Some(0), "sub"),
+            (Some(1), "a.txt"),
+            (None, "b.txt"),
+        ];
+        assert_eq!(items, expected);
+        assert_eq!(asked, ["C:\\locked", "C:\\open", "C:\\open\\sub"]);
+    }
 
     #[test]
     fn answers_over_the_pipe_and_survives_nonsense() {
@@ -307,6 +410,7 @@ mod tests {
         assert!(client.search("still there", 10).is_ok());
         for folder in ["C:\\", "", "\\\\server\\x", "ä"] {
             assert_eq!(client.sizes(folder).unwrap(), Sizes::default());
+            assert_eq!(client.map(folder).unwrap(), Map::default());
         }
 
         let mut bad = std::fs::OpenOptions::new();
