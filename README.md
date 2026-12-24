@@ -2,84 +2,81 @@
 
 # Tunplorer
 
-Ein schlanker Dateiexplorer für Windows, der Dateien auf allen internen NTFS-Laufwerken schon beim Tippen
-findet. Geschrieben in Rust mit [GPUI](https://crates.io/crates/gpui-kit).
+A lean file explorer for Windows that finds files on all internal NTFS drives as you type. Written in Rust with
+[GPUI](https://crates.io/crates/gpui-kit).
 
-> **Früher Entwicklungsstand.** Die Oberfläche ist nur auf Deutsch verfügbar.
+![Tunplorer showing a folder of pictures as tiles](docs/screenshot.png)
 
-## Installieren
+> **Early stage.** The interface is only available in German so far.
 
-Das Setup für Windows 11 (64 Bit) liegt unter [Releases](https://github.com/Tunly/tunplorer/releases). Es ist noch
-nicht signiert, deshalb meldet Windows „Der Computer wurde durch Windows geschützt“. Weiter geht es über „Weitere
-Informationen“ und „Trotzdem ausführen“.
+## Install
 
-Entfernen lässt sich Tunplorer in den Windows-Einstellungen unter „Installierte Apps“. Die eigenen Einstellungen bleiben
-in `%APPDATA%\Tunplorer` liegen.
+The setup for Windows 11 (64-bit) is under [Releases](https://github.com/Tunly/tunplorer/releases). It is not signed
+yet, so Windows shows "Windows protected your PC". Choose "More info" and then "Run anyway" to continue.
 
-## Funktionen
+To remove Tunplorer, use "Installed apps" in the Windows settings. Your own settings stay in `%APPDATA%\Tunplorer`.
 
-- **Suche:** Dateinamen auf allen internen Laufwerken, Inhalte von Textdateien im offenen Ordner, zuletzt
-  geänderte Dateien
-- **Navigation:** Laufwerke immer sichtbar, Tabs, zwei Bereiche nebeneinander, Favoriten
-- **Dateien:** Kopieren, Verschieben, Papierkorb, Rückgängig, mehrere umbenennen, Windows-Kontextmenü
-- **Ansicht:** Liste oder Kacheln mit Vorschaubildern (Größe mit Strg+Mausrad), Schnellvorschau, Ordnergrößen
+## Features
 
-### Filter im Suchfeld
+- **Search:** file names on all internal drives, contents of text files in the open folder, recently changed files
+- **Navigation:** drives always in view, tabs, two panes side by side, favorites
+- **Files:** copy, move, recycle bin, undo, rename many at once, the Windows context menu
+- **View:** list or tiles with thumbnails (Ctrl + mouse wheel changes the size), quick preview, folder sizes
 
-| Filter | Findet |
+### Search filters
+
+| Filter | Finds |
 |---|---|
-| `ext:jpg;png` | Dateien mit diesen Endungen |
-| `type:folder`, `type:file` | nur Ordner, nur Dateien |
-| `size:>100mb`, `size:<10kb`, `size:1mb..5mb` | Dateien nach Größe, ohne Suchwort die größten zuerst |
-| `date:today`, `yesterday`, `week`, `month`, `year` | zuletzt geändert: heute, gestern, in den letzten 7, 30 oder 365 Tagen |
-| `date:2026`, `date:2026-12`, `date:24.12.2026` | in diesem Jahr, Monat oder an diesem Tag geändert |
-| `date:>2026-12-01`, `date:2026-01..2026-03` | nach einem Tag oder in einem Zeitraum geändert |
+| `ext:jpg;png` | files with these extensions |
+| `type:folder`, `type:file` | only folders, only files |
+| `size:>100mb`, `size:<10kb`, `size:1mb..5mb` | files by size, the largest first if there is no search word |
+| `date:today`, `yesterday`, `week`, `month`, `year` | changed today, yesterday, or within the last 7, 30 or 365 days |
+| `date:2026`, `date:2026-12`, `date:2026-12-24` | changed in this year, in this month or on this day |
+| `date:>2026-12-01`, `date:2026-01..2026-03` | changed after a day or within a period |
 
-Filter lassen sich mit Wörtern und miteinander verbinden: `rechnung ext:pdf date:2026`.
+Filters can be combined with words and with each other: `invoice ext:pdf date:2026`.
 
-Nicht im Suchindex: USB- und Netzlaufwerke sowie Laufwerke ohne NTFS.
+The search index does not cover USB drives, network drives and drives without NTFS.
 
-## Bauen und starten
+## Build and run
 
-Voraussetzungen: Windows, [rustup](https://rustup.rs) und die C++-Buildtools von Visual Studio. Die passende
-Rust-Version lädt rustup selbst.
+You need Windows, [rustup](https://rustup.rs) and the C++ build tools of Visual Studio. rustup downloads the right
+version of Rust by itself.
 
 ```powershell
 cargo build --release
 .\target\release\tunplorer.exe
 ```
 
-### Setup bauen
+### Build the setup
 
-Braucht zusätzlich [Inno Setup 6.7](https://jrsoftware.org/isinfo.php) und `cargo-about`:
+This also needs [Inno Setup 6.7](https://jrsoftware.org/isinfo.php) and `cargo-about`:
 
 ```powershell
 cargo install cargo-about --locked --features cli
 .\installer\build.ps1
 ```
 
-Das Setup liegt danach in `target\installer`. Es richtet auch den Suchdienst ein. `installer\test.ps1` installiert,
-aktualisiert und entfernt es zur Probe.
+The setup is then in `target\installer`. It also installs the search service. `installer\test.ps1` installs, updates and
+removes it as a test.
 
-## Suchdienst
+## Search service
 
-Namenssuche, „Zuletzt geändert“ und Ordnergrößen brauchen einen Windows-Dienst. Alles andere geht auch ohne ihn.
-Das Setup richtet ihn ein. Ohne Setup in einem Admin-Terminal:
+Searching for names, recently changed files and folder sizes need a Windows service. Everything else works without it.
+The setup installs it. Without the setup, use an administrator terminal:
 
 ```powershell
 .\target\release\tunplorer-service.exe install
 .\target\release\tunplorer-service.exe uninstall
 ```
 
-- Der Dienst läuft als `LocalSystem` mit eingeschränkten Rechten, weil sich der NTFS-Index sonst nicht auf jedem
-  Laufwerk lesen lässt. Tunplorer selbst braucht keine Adminrechte.
-- Er beantwortet nur lesende Anfragen von lokal angemeldeten Nutzern und zeigt nur Treffer aus Ordnern, die der
-  Nutzer auflisten darf.
-- Ordnergrößen zählen auch gesperrte Unterordner mit, ohne deren Namen zu nennen.
-- Der Index liegt im Arbeitsspeicher, gemessen rund 540 MB bei 9,3 Millionen Einträgen. Nach jedem Neustart wird
-  er neu eingelesen.
+- The service runs as `LocalSystem` with restricted rights, because the NTFS index cannot be read on every drive
+  otherwise. Tunplorer itself does not need administrator rights.
+- It only answers read requests from users logged on locally, and only shows hits from folders that the user may list.
+- Folder sizes include subfolders the user may not open, without revealing their names.
+- The index is kept in memory, about 540 MB for 9.3 million entries when measured. It is read again after every restart.
 
-## Entwicklung
+## Development
 
 ```powershell
 cargo fmt --all --check
@@ -87,22 +84,21 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-| Ordner | Inhalt |
+| Folder | Contents |
 |---|---|
-| `crates/explorer` | Oberfläche, Dateiaktionen, Inhaltssuche |
-| `crates/index-service` | Dienst und Verbindung zu ihm |
-| `crates/search-core` | Index und Namenssuche |
-| `crates/search-cli` | Messwerkzeug für die Kommandozeile |
+| `crates/explorer` | interface, file actions, search within files |
+| `crates/index-service` | service and the connection to it |
+| `crates/search-core` | index and search for names |
+| `crates/search-cli` | command line tool for measurements |
 
-## Lizenz
+## License
 
 Copyright (C) 2026 Karim Mahmoudi
 
-Dieses Programm ist freie Software. Du darfst es unter den Bedingungen der GNU General Public License
-weitergeben und verändern, wie von der Free Software Foundation veröffentlicht, entweder nach Version 3 der
-Lizenz oder nach deiner Wahl jeder späteren Version. Es kommt **ohne jede Gewährleistung**. Der vollständige
-Text steht in [LICENSE](LICENSE).
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+version. It comes **without any warranty**. See [LICENSE](LICENSE) for the full text.
 
-Die Symbole der Dateitypen stammen aus dem
-[Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) und stehen unter der
-[MIT-Lizenz](crates/explorer/assets/file-icons.LICENSE). Gezeigte Logos sind Marken ihrer Inhaber.
+The file type icons are from the
+[Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) and are under the
+[MIT license](crates/explorer/assets/file-icons.LICENSE). Logos shown are trademarks of their owners.

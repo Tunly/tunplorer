@@ -57,8 +57,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NOTES: |
-            Früher Entwicklungsstand, nur auf Deutsch, für Windows 11 (64 Bit).
+            Early stage, interface in German only, for Windows 11 (64-bit).
 
-            Das Setup ist noch nicht signiert. Windows zeigt deshalb „Der Computer wurde durch Windows geschützt“. Über „Weitere Informationen“ und „Trotzdem ausführen“ geht es weiter.
+            The setup is not signed yet, so Windows shows "Windows protected your PC". Choose "More info" and then "Run anyway" to continue.
 
-            Die Lizenztexte aller verwendeten Bibliotheken liegen nach der Installation im Programmordner.
+            The licenses of all libraries are in the program folder after installation.
