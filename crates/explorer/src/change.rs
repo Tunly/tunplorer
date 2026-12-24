@@ -25,7 +25,6 @@ use windows::Win32::UI::Shell::{
 use windows::core::{HRESULT, HSTRING, PCWSTR, Ref, Result, implement};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 
-const NEW_FOLDER: &str = "Neuer Ordner";
 const ALREADY_EXISTS: HRESULT = HRESULT(0x8007_00B7_u32 as i32);
 
 #[derive(Clone, Debug)]
@@ -156,13 +155,22 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
 /// Why Windows would not take this as a name.
 pub fn check_name(name: &str) -> std::result::Result<(), &'static str> {
     if name.trim().is_empty() {
-        Err("Der Name darf nicht leer sein.")
+        Err(tr!(
+            "The name must not be empty.",
+            "Der Name darf nicht leer sein."
+        ))
     } else if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
         || name.chars().any(char::is_control)
     {
-        Err("Diese Zeichen gehen in Namen nicht: \\ / : * ? \" < > |")
+        Err(tr!(
+            "Names cannot contain these characters: \\ / : * ? \" < > |",
+            "Diese Zeichen gehen in Namen nicht: \\ / : * ? \" < > |"
+        ))
     } else if name.ends_with(['.', ' ']) {
-        Err("Ein Name darf nicht mit Punkt oder Leerzeichen enden.")
+        Err(tr!(
+            "A name must not end with a period or a space.",
+            "Ein Name darf nicht mit Punkt oder Leerzeichen enden."
+        ))
     } else {
         Ok(())
     }
@@ -215,17 +223,26 @@ fn plan_rename(
         check_name(&name.to_string_lossy())?;
         let name = name.display();
         if !taken.insert(lower(target)) {
-            return Err(format!("„{name}“ käme mehrfach vor."));
+            return Err(trf!(
+                "“{name}” would exist more than once.",
+                "„{name}“ käme mehrfach vor."
+            ));
         }
         if !old.contains(lower(target).as_str()) && exists(target) {
-            return Err(format!("„{name}“ gibt es hier schon."));
+            return Err(trf!(
+                "“{name}” already exists here.",
+                "„{name}“ gibt es hier schon."
+            ));
         }
     }
     let names: Vec<_> = names
         .iter()
         .map(|(old, new)| (old.clone(), lower(new)))
         .collect();
-    let order = rename_order(&names).ok_or("Namen lassen sich nicht im Kreis tauschen.")?;
+    let order = rename_order(&names).ok_or(tr!(
+        "Names cannot be swapped in a circle.",
+        "Namen lassen sich nicht im Kreis tauschen."
+    ))?;
     let mut files: Vec<_> = files.into_iter().map(Some).collect();
     Ok(order
         .into_iter()
@@ -250,11 +267,17 @@ pub fn run(change: Change) -> Outcome {
         only_test_folders(folder);
     }
     if items.iter().any(|item| item.file_name().is_none()) {
-        return Outcome::refused("Das geht mit Laufwerken nicht.");
+        return Outcome::refused(tr!(
+            "This does not work with drives.",
+            "Das geht mit Laufwerken nicht."
+        ));
     }
     if let Some(gone) = items.iter().find(|item| !exists(item)) {
         let name = gone.file_name().unwrap_or_default().display();
-        return Outcome::refused(format!("„{name}“ ist nicht mehr vorhanden."));
+        return Outcome::refused(trf!(
+            "“{name}” no longer exists.",
+            "„{name}“ ist nicht mehr vorhanden."
+        ));
     }
     // Replacing something cannot be taken back.
     let mut occupied = Vec::new();
@@ -262,11 +285,17 @@ pub fn run(change: Change) -> Outcome {
         Change::Copy { .. } | Change::Move { .. } => {
             let inside = |item: &&PathBuf| folder.ancestors().any(|f| same_path(f, item));
             if items.iter().any(|item| inside(&item)) {
-                return Outcome::refused("Ein Ordner passt nicht in sich selbst.");
+                return Outcome::refused(tr!(
+                    "A folder does not fit into itself.",
+                    "Ein Ordner passt nicht in sich selbst."
+                ));
             }
             let here = |item: &PathBuf| item.parent().is_some_and(|p| same_path(p, folder));
             if matches!(change, Change::Move { .. }) && items.iter().any(here) {
-                return Outcome::refused("Das liegt schon in diesem Ordner.");
+                return Outcome::refused(tr!(
+                    "This is already in that folder.",
+                    "Das liegt schon in diesem Ordner."
+                ));
             }
             let target = |item: &PathBuf| folder.join(item.file_name().unwrap_or_default());
             occupied.extend(items.iter().map(target).filter(|path| exists(path)));
@@ -331,8 +360,9 @@ fn carry_out(change: &Change, occupied: &[PathBuf]) -> Result<Outcome> {
                 }
             }
             Change::NewFolder(folder) => {
-                let numbered = (2..).map(|n| format!("{NEW_FOLDER} ({n})"));
-                let name = std::iter::once(NEW_FOLDER.to_owned())
+                let plain = tr!("New folder", "Neuer Ordner");
+                let numbered = (2..).map(|n| format!("{plain} ({n})"));
+                let name = std::iter::once(plain.to_owned())
                     .chain(numbered)
                     .find(|name| !exists(&folder.join(name)))
                     .unwrap_or_default();
@@ -364,17 +394,26 @@ fn carry_out(change: &Change, occupied: &[PathBuf]) -> Result<Outcome> {
         if let Some(path) = &new
             && occupied.iter().any(|o| same_path(o, path))
         {
-            undo.lost = Some("Dabei wurde etwas ersetzt. Das lässt sich nicht rückgängig machen.");
+            undo.lost = Some(tr!(
+                "Something was replaced. That cannot be undone.",
+                "Dabei wurde etwas ersetzt. Das lässt sich nicht rückgängig machen."
+            ));
         }
         match (change, source, new) {
             (Change::Delete(_), ..) => {
-                undo.lost = Some("Endgültig Gelöschtes lässt sich nicht zurückholen.");
+                undo.lost = Some(tr!(
+                    "What was permanently deleted cannot be restored.",
+                    "Endgültig Gelöschtes lässt sich nicht zurückholen."
+                ));
             }
             (Change::Recycle(_), Some(from), Some(bin)) => {
                 undo.steps.push(Step::Recycled { from, bin });
             }
             (Change::Recycle(_), ..) => {
-                undo.lost = Some("Das lag nicht im Papierkorb und lässt sich nicht zurückholen.");
+                undo.lost = Some(tr!(
+                    "That did not go to the Recycle Bin and cannot be restored.",
+                    "Das lag nicht im Papierkorb und lässt sich nicht zurückholen."
+                ));
             }
             (Change::Move { .. } | Change::Rename(_), Some(from), Some(to)) => {
                 outcome.results.push(to.clone());
@@ -425,26 +464,46 @@ pub fn take_back(undo: Undo) -> std::result::Result<Outcome, Blocked> {
         }
         let reason = match (step, before) {
             (Step::Recycled { from, .. }, _) if !exists(now) => {
-                format!("„{}“ ist nicht mehr im Papierkorb.", name(from))
+                trf!(
+                    "“{}” is no longer in the Recycle Bin.",
+                    "„{}“ ist nicht mehr im Papierkorb.",
+                    name(from)
+                )
             }
-            _ if !exists(now) => format!("„{}“ ist nicht mehr da.", name(now)),
+            _ if !exists(now) => trf!(
+                "“{}” is no longer there.",
+                "„{}“ ist nicht mehr da.",
+                name(now)
+            ),
             (Step::Created { path, state }, _) if state_of(path) != *state => {
-                format!("„{}“ wurde seitdem geändert.", name(path))
+                trf!(
+                    "“{}” has been changed since.",
+                    "„{}“ wurde seitdem geändert.",
+                    name(path)
+                )
             }
             (_, Some(before)) if stays(before) => {
-                let reason = format!("Den Namen „{}“ gibt es dort schon wieder.", name(before));
+                let reason = trf!(
+                    "The name “{}” is already taken there again.",
+                    "Den Namen „{}“ gibt es dort schon wieder.",
+                    name(before)
+                );
                 let retry = Some(undo);
                 return Err(Blocked { reason, retry });
             }
             (_, Some(before)) if !before.parent().is_some_and(exists) => {
-                let reason = format!("Der alte Ordner von „{}“ fehlt.", name(before));
+                let reason = trf!(
+                    "The folder that “{}” was in is missing.",
+                    "Der alte Ordner von „{}“ fehlt.",
+                    name(before)
+                );
                 let retry = Some(undo);
                 return Err(Blocked { reason, retry });
             }
             _ => continue,
         };
         return Err(Blocked {
-            reason: format!("Nicht rückgängig gemacht: {reason}"),
+            reason: trf!("Not undone: {reason}", "Nicht rückgängig gemacht: {reason}"),
             retry: None,
         });
     }
@@ -495,7 +554,13 @@ fn carry_back(steps: &[Step]) -> Result<Outcome> {
         count += usize::from(done);
     }
     if count < steps.len() {
-        problem.get_or_insert_with(|| "Nicht alles ließ sich rückgängig machen.".into());
+        problem.get_or_insert_with(|| {
+            tr!(
+                "Not everything could be undone.",
+                "Nicht alles ließ sich rückgängig machen."
+            )
+            .into()
+        });
     }
     Ok(Outcome {
         results,
@@ -535,14 +600,18 @@ fn explain(error: &windows::core::Error) -> String {
     ];
     let message = error.message();
     if CANCELLED.contains(&error.code()) {
-        "Abgebrochen.".into()
+        tr!("Canceled.", "Abgebrochen.").into()
     } else if message.is_empty() {
-        format!(
+        trf!(
+            "Windows could not do this (error {:#010X}).",
             "Windows konnte das nicht ausführen (Fehler {:#010X}).",
             error.code().0
         )
     } else {
-        format!("Windows konnte das nicht ausführen: {message}")
+        trf!(
+            "Windows could not do this: {message}",
+            "Windows konnte das nicht ausführen: {message}"
+        )
     }
 }
 
@@ -639,7 +708,7 @@ impl Operation {
             }
             let aborted = self.ops.GetAnyOperationsAborted();
             let aborted = aborted.is_ok_and(|aborted| aborted.as_bool());
-            aborted.then(|| "Nicht alles wurde ausgeführt.".into())
+            aborted.then(|| tr!("Not everything was done.", "Nicht alles wurde ausgeführt.").into())
         }
     }
 }
@@ -875,9 +944,9 @@ mod tests {
 
         let first = done(Change::NewFolder(folder.0.clone()));
         let second = done(Change::NewFolder(folder.0.clone()));
-        assert_eq!(first.results, [folder.0.join("Neuer Ordner")]);
-        assert_eq!(second.results, [folder.0.join("Neuer Ordner (2)")]);
-        folder.file("Neuer Ordner/used.txt", "x");
+        assert_eq!(first.results, [folder.0.join("New folder")]);
+        assert_eq!(second.results, [folder.0.join("New folder (2)")]);
+        folder.file("New folder/used.txt", "x");
         let blocked = take_back(first.undo.unwrap()).unwrap_err();
         assert!(blocked.retry.is_none(), "it is in use now");
         take_back(second.undo.unwrap()).unwrap();

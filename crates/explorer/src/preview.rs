@@ -130,8 +130,11 @@ impl Preview {
             cx.background_executor().timer(SETTLE * 2).await;
             let _ = this.update(cx, |this, cx| {
                 (this.subject, this.load) = (None, None);
-                (this.name, this.details) = ("Vorschau".into(), "".into());
-                let hint = "Markiere eine Datei, um sie hier zu sehen.";
+                (this.name, this.details) = (tr!("Preview", "Vorschau").into(), "".into());
+                let hint = tr!(
+                    "Select a file to see it here.",
+                    "Markiere eine Datei, um sie hier zu sehen."
+                );
                 this.set_look(Look::Nothing(hint.into()), cx);
                 cx.notify();
             });
@@ -302,20 +305,31 @@ fn load(path: &Path) -> Loaded {
     };
     let start = match path.metadata().map(|m| m.file_attributes()) {
         Ok(attributes) if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 => {
-            return nothing("Ordner haben keine Vorschau. Enter öffnet ihn.");
+            return nothing(tr!(
+                "Folders have no preview. Enter opens it.",
+                "Ordner haben keine Vorschau. Enter öffnet ihn."
+            ));
         }
         // Looking at it would download it.
         Ok(attributes) if attributes & ONLY_IN_CLOUD != 0 => {
-            return nothing("Diese Datei liegt nur in der Cloud.");
+            return nothing(tr!(
+                "This file is only in the cloud.",
+                "Diese Datei liegt nur in der Cloud."
+            ));
         }
         Ok(_) => read(),
         Err(error) => Err(error),
     };
     let start = match start {
-        Ok(start) if start.is_empty() => return nothing("Diese Datei ist leer."),
+        Ok(start) if start.is_empty() => {
+            return nothing(tr!("This file is empty.", "Diese Datei ist leer."));
+        }
         Ok(start) => start,
         Err(error) => {
-            let error = format!("Die Datei lässt sich nicht lesen: {error}");
+            let error = trf!(
+                "The file cannot be read: {error}",
+                "Die Datei lässt sich nicht lesen: {error}"
+            );
             return look(Look::Nothing(error.into()));
         }
     };
@@ -330,7 +344,10 @@ fn load(path: &Path) -> Loaded {
     }
     match thumbnail(path) {
         Some(picture) => look(Look::Picture(Arc::new(picture))),
-        None => nothing("Für diese Datei gibt es keine Vorschau."),
+        None => nothing(tr!(
+            "There is no preview for this file.",
+            "Für diese Datei gibt es keine Vorschau."
+        )),
     }
 }
 
@@ -492,7 +509,11 @@ impl Render for Preview {
         let mut hint: SharedString = if self.docked {
             "".into()
         } else {
-            "Leertaste schließt, Pfeiltasten zeigen die nächste Datei, Enter öffnet".into()
+            tr!(
+                "Space closes, arrow keys show the next file, Enter opens",
+                "Leertaste schließt, Pfeiltasten zeigen die nächste Datei, Enter öffnet"
+            )
+            .into()
         };
         let look = match &self.look {
             Look::Loading => div().into_any_element(),
@@ -507,8 +528,14 @@ impl Render for Preview {
             Look::Text { lines, cut, found } => {
                 if *cut {
                     hint = match found {
-                        Some(_) => "Es wird nur der Teil um die Fundstelle gezeigt.",
-                        None => "Es wird nur der Anfang der Datei gezeigt.",
+                        Some(_) => tr!(
+                            "Only the part around the match is shown.",
+                            "Es wird nur der Teil um die Fundstelle gezeigt."
+                        ),
+                        None => tr!(
+                            "Only the beginning of the file is shown.",
+                            "Es wird nur der Anfang der Datei gezeigt."
+                        ),
                     }
                     .into();
                 }
@@ -555,7 +582,7 @@ impl Render for Preview {
             }
             Look::Pdf(pdf) => {
                 let (page, pages) = pdf.read(cx).place();
-                hint = format!("Seite {page} von {pages}").into();
+                hint = trf!("Page {page} of {pages}", "Seite {page} von {pages}").into();
                 pdf.clone().into_any_element()
             }
             Look::Nothing(reason) => centered()
@@ -565,9 +592,12 @@ impl Render for Preview {
                 .into_any_element(),
         };
         let close = if self.docked {
-            "Vorschaubereich schließen (Alt+P)"
+            tr!(
+                "Close preview pane (Alt+P)",
+                "Vorschaubereich schließen (Alt+P)"
+            )
         } else {
-            "Schließen (Leertaste)"
+            tr!("Close (Space)", "Schließen (Leertaste)")
         };
         v_flex()
             .map(|view| match self.docked {

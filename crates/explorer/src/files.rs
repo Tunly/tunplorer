@@ -7,13 +7,17 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+#[cfg(not(test))]
+use std::sync::OnceLock;
 use std::{fs, io, mem, slice};
+#[cfg(not(test))]
+use windows_sys::Win32::Globalization::{GetLocaleInfoEx, LOCALE_STHOUSAND};
 
 use search_core::query::Hit;
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::Globalization::{
     DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, LCMAP_SORTKEY, LCMapStringEx,
-    LINGUISTIC_IGNORECASE, SORT_DIGITSASNUMBERS, TIME_NOSECONDS,
+    LINGUISTIC_IGNORECASE, LOCALE_SDECIMAL, SORT_DIGITSASNUMBERS, TIME_NOSECONDS,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_SYSTEM,
@@ -50,11 +54,11 @@ pub enum DriveKind {
 impl DriveKind {
     pub fn text(self) -> &'static str {
         match self {
-            Self::Fixed => "Lokaler Datenträger",
-            Self::Removable => "Wechseldatenträger",
-            Self::Network => "Netzlaufwerk",
-            Self::Optical => "Optisches Laufwerk",
-            Self::Other => "Laufwerk",
+            Self::Fixed => tr!("Local Disk", "Lokaler Datenträger"),
+            Self::Removable => tr!("Removable Disk", "Wechseldatenträger"),
+            Self::Network => tr!("Network Drive", "Netzlaufwerk"),
+            Self::Optical => tr!("Optical Drive", "Optisches Laufwerk"),
+            Self::Other => tr!("Drive", "Laufwerk"),
         }
     }
 }
@@ -230,6 +234,19 @@ pub enum SortBy {
     Modified,
     Kind,
     Size,
+}
+
+impl SortBy {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Folder => tr!("Folder", "Ordner"),
+            Self::Place => tr!("Match", "Fundstelle"),
+            Self::Modified => tr!("Modified", "Geändert"),
+            Self::Kind => tr!("Type", "Typ"),
+            Self::Size => tr!("Size", "Größe"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -461,8 +478,8 @@ pub fn personal_folders() -> Vec<(PathBuf, &'static str)> {
     let folders = [
         (FOLDERID_Desktop, "Desktop"),
         (FOLDERID_Downloads, "Downloads"),
-        (FOLDERID_Documents, "Dokumente"),
-        (FOLDERID_Pictures, "Bilder"),
+        (FOLDERID_Documents, tr!("Documents", "Dokumente")),
+        (FOLDERID_Pictures, tr!("Pictures", "Bilder")),
     ];
     let path = |id| {
         let mut text = null_mut();
@@ -576,8 +593,8 @@ fn kind_name(extension: &OsStr, is_dir: bool) -> String {
     };
     match from_wide(&info.szTypeName) {
         name if !name.is_empty() => name,
-        _ if is_dir => "Dateiordner".into(),
-        _ => "Datei".into(),
+        _ if is_dir => tr!("File folder", "Dateiordner").into(),
+        _ => tr!("File", "Datei").into(),
     }
 }
 
@@ -637,7 +654,28 @@ pub fn format_size(bytes: u64) -> String {
         unit += 1;
     }
     let digits = if value < 9.95 { 1 } else { 0 };
-    format!("{value:.digits$} {}", UNITS[unit]).replace('.', ",")
+    format!("{value:.digits$} {}", UNITS[unit]).replace('.', separator(LOCALE_SDECIMAL))
+}
+
+/// `LOCALE_SDECIMAL` or `LOCALE_STHOUSAND` in the user's Windows format.
+#[cfg(not(test))]
+pub fn separator(which: u32) -> &'static str {
+    static BOTH: OnceLock<[String; 2]> = OnceLock::new();
+    let both = BOTH.get_or_init(|| {
+        [LOCALE_SDECIMAL, LOCALE_STHOUSAND].map(|which| {
+            let mut text = [0u16; 8];
+            // SAFETY: the buffer is passed with its length.
+            unsafe { GetLocaleInfoEx(null(), which, text.as_mut_ptr(), text.len() as i32) };
+            from_wide(&text)
+        })
+    });
+    &both[usize::from(which == LOCALE_STHOUSAND)]
+}
+
+/// Tests expect the American one, whatever is set in Windows.
+#[cfg(test)]
+pub fn separator(which: u32) -> &'static str {
+    if which == LOCALE_SDECIMAL { "." } else { "," }
 }
 
 /// Local date and time in the user's Windows format. Fast.
@@ -840,7 +878,7 @@ mod tests {
         assert_eq!(
             texts,
             [
-                "0 B", "1023 B", "1,0 KB", "1,5 KB", "10 KB", "1,0 MB", "5,0 GB", "16384 PB"
+                "0 B", "1023 B", "1.0 KB", "1.5 KB", "10 KB", "1.0 MB", "5.0 GB", "16384 PB"
             ]
         );
     }

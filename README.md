@@ -7,7 +7,7 @@ A lean file explorer for Windows that finds files on all internal NTFS drives as
 
 ![Tunplorer showing a folder of pictures as tiles](docs/screenshot.png)
 
-> **Early stage.** The interface is only available in German so far.
+> **Early stage.** The interface is in German on a German Windows and in English on every other.
 
 ## Install
 

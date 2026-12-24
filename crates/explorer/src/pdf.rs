@@ -44,9 +44,18 @@ pub struct Pdf {
 impl Pdf {
     /// Blocks. The error is meant for the user.
     pub fn open(path: &Path) -> Result<Self, String> {
-        let failed = |error: std::io::Error| format!("Die Datei lässt sich nicht lesen: {error}");
+        let failed = |error: std::io::Error| {
+            trf!(
+                "The file cannot be read: {error}",
+                "Die Datei lässt sich nicht lesen: {error}"
+            )
+        };
         if path.metadata().map_err(failed)?.file_size() > LARGEST {
-            return Err("Dieses PDF ist zu groß für die Vorschau.".into());
+            return Err(tr!(
+                "This PDF is too large for the preview.",
+                "Dieses PDF ist zu groß für die Vorschau."
+            )
+            .into());
         }
         let bytes = std::fs::read(path).map_err(failed)?;
         let (opened, is_open) = mpsc::channel();
@@ -72,8 +81,16 @@ impl Pdf {
         });
         match is_open.recv() {
             Ok(Ok(pages)) if !pages.is_empty() => Ok(Self { pages, orders }),
-            Ok(Err(WRONG_PASSWORD)) => Err("Dieses PDF ist mit einem Passwort geschützt.".into()),
-            _ => Err("Dieses PDF lässt sich nicht anzeigen.".into()),
+            Ok(Err(WRONG_PASSWORD)) => Err(tr!(
+                "This PDF is protected by a password.",
+                "Dieses PDF ist mit einem Passwort geschützt."
+            )
+            .into()),
+            _ => Err(tr!(
+                "This PDF cannot be shown.",
+                "Dieses PDF lässt sich nicht anzeigen."
+            )
+            .into()),
         }
     }
 

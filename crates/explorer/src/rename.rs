@@ -84,9 +84,16 @@ fn preview(
         .map(|(name, lower)| {
             let problem = match check_name(name) {
                 Err(reason) => Some(reason),
-                Ok(()) if uses[lower.as_str()] > 1 => Some("Kommt mehrfach vor"),
-                Ok(()) if others.contains(lower) => Some("Gibt es hier schon"),
-                Ok(()) => circle.then_some("Namen lassen sich nicht im Kreis tauschen"),
+                Ok(()) if uses[lower.as_str()] > 1 => {
+                    Some(tr!("Used more than once", "Kommt mehrfach vor"))
+                }
+                Ok(()) if others.contains(lower) => {
+                    Some(tr!("Already exists here", "Gibt es hier schon"))
+                }
+                Ok(()) => circle.then_some(tr!(
+                    "Names cannot be swapped in a circle",
+                    "Namen lassen sich nicht im Kreis tauschen"
+                )),
             };
             (name.clone().into(), problem)
         })
@@ -110,8 +117,6 @@ pub struct RenameMany {
 
 impl EventEmitter<RenameEvent> for RenameMany {}
 
-const LABELS: [&str; 3] = ["Neuer Name", "Suchen", "Ersetzen durch"];
-
 impl RenameMany {
     pub fn new(
         items: Vec<Item>,
@@ -121,8 +126,8 @@ impl RenameMany {
     ) -> Self {
         let inputs = [
             ("*", ""),
-            ("", "Text im alten Namen"),
-            ("", "leer entfernt den Text"),
+            ("", tr!("text in the old name", "Text im alten Namen")),
+            ("", tr!("empty removes the text", "leer entfernt den Text")),
         ];
         let inputs = inputs.map(|(value, hint)| {
             cx.new(|cx| {
@@ -222,11 +227,23 @@ impl Render for RenameMany {
         let changes = self.changes().map_or(0, |changes| changes.len());
         let problems = self.new.iter().filter(|(_, problem)| problem.is_some());
         let summary = match problems.count() {
-            0 if changes == 0 => "Noch keine Änderung".into(),
-            0 => format!("{changes} von {} werden umbenannt", self.items.len()),
-            count => format!("{count} Namen gehen so nicht"),
+            0 if changes == 0 => tr!("No changes yet", "Noch keine Änderung").into(),
+            0 => trf!(
+                "{changes} of {} will be renamed",
+                "{changes} von {} werden umbenannt",
+                self.items.len()
+            ),
+            count => trf!(
+                "Names that do not work: {count}",
+                "{count} Namen gehen so nicht"
+            ),
         };
-        let fields = self.inputs.iter().zip(LABELS).map(|(input, label)| {
+        let labels = [
+            tr!("New name", "Neuer Name"),
+            tr!("Find", "Suchen"),
+            tr!("Replace with", "Ersetzen durch"),
+        ];
+        let fields = self.inputs.iter().zip(labels).map(|(input, label)| {
             v_flex()
                 .flex_1()
                 .min_w_0()
@@ -247,15 +264,16 @@ impl Render for RenameMany {
                     .p_3()
                     .border_b_1()
                     .border_color(border)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(format!("{} Elemente umbenennen", self.items.len())),
-                    )
+                    .child(div().font_weight(FontWeight::MEDIUM).child(trf!(
+                        "Rename {} items",
+                        "{} Elemente umbenennen",
+                        self.items.len()
+                    )))
                     .child(h_flex().gap_3().children(fields))
-                    .child(div().text_xs().text_color(muted).child(
-                        "* ist der bisherige Name, # die Nummer, ### ergibt 001. Die Endung bleibt.",
-                    )),
+                    .child(div().text_xs().text_color(muted).child(tr!(
+                        "* is the old name, # the number, ### gives 001. The extension stays.",
+                        "* ist der bisherige Name, # die Nummer, ### ergibt 001. Die Endung bleibt."
+                    ))),
             )
             .child(
                 div().flex_1().min_h_0().child(
@@ -279,13 +297,13 @@ impl Render for RenameMany {
                     .child(div().flex_1().text_color(muted).child(summary))
                     .child(
                         Button::new("cancel")
-                            .label("Abbrechen")
+                            .label(tr!("Cancel", "Abbrechen"))
                             .small()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(RenameEvent::Cancel))),
                     )
                     .child(
                         Button::new("rename")
-                            .label("Umbenennen")
+                            .label(tr!("Rename", "Umbenennen"))
                             .primary()
                             .small()
                             .disabled(changes == 0)

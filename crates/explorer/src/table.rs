@@ -144,27 +144,30 @@ pub struct Files {
     pub thumbs: Entity<Thumbs>,
 }
 
-const HIT_COLUMNS: [(SortBy, &str); 5] = [
-    (SortBy::Name, "Name"),
-    (SortBy::Folder, "Ordner"),
-    (SortBy::Modified, "Geändert"),
-    (SortBy::Kind, "Typ"),
-    (SortBy::Size, "Größe"),
+const HIT_COLUMNS: [SortBy; 5] = [
+    SortBy::Name,
+    SortBy::Folder,
+    SortBy::Modified,
+    SortBy::Kind,
+    SortBy::Size,
 ];
-const PLACE_COLUMNS: [(SortBy, &str); 5] = [
-    (SortBy::Name, "Name"),
-    (SortBy::Place, "Fundstelle"),
-    (SortBy::Folder, "Ordner"),
-    (SortBy::Modified, "Geändert"),
-    (SortBy::Size, "Größe"),
+const PLACE_COLUMNS: [SortBy; 5] = [
+    SortBy::Name,
+    SortBy::Place,
+    SortBy::Folder,
+    SortBy::Modified,
+    SortBy::Size,
 ];
-const FOLDER_COLUMNS: [(SortBy, &str); 4] = [
-    (SortBy::Name, "Name"),
-    (SortBy::Modified, "Geändert"),
-    (SortBy::Kind, "Typ"),
-    (SortBy::Size, "Größe"),
-];
-const DRIVE_COLUMNS: [&str; 4] = ["Name", "Typ", "Frei", "Größe"];
+const FOLDER_COLUMNS: [SortBy; 4] = [SortBy::Name, SortBy::Modified, SortBy::Kind, SortBy::Size];
+
+fn drive_column(column: usize) -> &'static str {
+    match column {
+        0 => SortBy::Name.title(),
+        1 => SortBy::Kind.title(),
+        2 => tr!("Free", "Frei"),
+        _ => SortBy::Size.title(),
+    }
+}
 
 impl Files {
     /// Whether the columns changed.
@@ -174,7 +177,7 @@ impl Files {
         std::mem::replace(&mut self.widths, widths) != widths
     }
 
-    pub fn columns(&self) -> &'static [(SortBy, &'static str)] {
+    pub fn columns(&self) -> &'static [SortBy] {
         match self.hits {
             Hits::No => &FOLDER_COLUMNS,
             Hits::Names => &HIT_COLUMNS,
@@ -209,7 +212,7 @@ impl Files {
             }
             Content::Folder(listing) => {
                 let entry = &listing.entries[row];
-                match self.columns()[column].0 {
+                match self.columns()[column] {
                     SortBy::Name => entry.label().to_string_lossy().into_owned(),
                     SortBy::Folder => entry.folder().display().to_string(),
                     SortBy::Place => entry.place.as_ref().map_or(String::new(), |place| {
@@ -253,7 +256,7 @@ impl Files {
         let entry = &listing.entries[row];
         let mut lines = vec![self.label(row)];
         if let Some(place) = &entry.place {
-            lines.push(format!("Zeile {}: {}", place.line, place.text));
+            lines.push(trf!("Line {}: {}", "Zeile {}: {}", place.line, place.text));
         }
         if self.has_hits() {
             lines.push(entry.folder().display().to_string());
@@ -545,9 +548,9 @@ impl TableDelegate for Files {
             size,
         } = self.widths;
         let (name, width) = if is_drives {
-            (DRIVE_COLUMNS[column], [name, kind, size, size][column])
+            (drive_column(column), [name, kind, size, size][column])
         } else {
-            let (by, title) = self.columns()[column];
+            let by = self.columns()[column];
             let width = match by {
                 SortBy::Name => name,
                 SortBy::Folder => folder,
@@ -556,7 +559,7 @@ impl TableDelegate for Files {
                 SortBy::Kind => kind,
                 SortBy::Size => size,
             };
-            (title, width)
+            (by.title(), width)
         };
         let numbers = column + 1 == self.columns().len() || (is_drives && column == 2);
         Column::new(name, name)
@@ -573,11 +576,11 @@ impl TableDelegate for Files {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let is_drives = matches!(self.content, Content::Drives(_));
-        let (by, name) = self.columns()[column];
+        let by = self.columns()[column];
         let name = if is_drives {
-            DRIVE_COLUMNS[column]
+            drive_column(column)
         } else {
-            name
+            by.title()
         };
         h_flex()
             .id(("sort", column))
@@ -636,30 +639,46 @@ impl TableDelegate for Files {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
-        let menu = menu.menu("Öffnen", Box::new(Open));
+        let menu = menu.menu(tr!("Open", "Öffnen"), Box::new(Open));
         if !matches!(self.content, Content::Folder(_)) {
             return menu;
         }
         // Without a common folder there is no place for new files.
         let hits = self.has_hits();
-        menu.menu("Vorschau", Box::new(QuickLook))
+        menu.menu(tr!("Preview", "Vorschau"), Box::new(QuickLook))
             .when(hits, |menu| {
-                menu.menu("Im Ordner zeigen", Box::new(ShowInFolder))
+                menu.menu(
+                    tr!("Show in folder", "Im Ordner zeigen"),
+                    Box::new(ShowInFolder),
+                )
             })
             .separator()
-            .menu("Ausschneiden", Box::new(CutFiles))
-            .menu("Kopieren", Box::new(CopyFiles))
-            .when(!hits, |menu| menu.menu("Einfügen", Box::new(PasteFiles)))
-            .menu("Pfad kopieren", Box::new(CopyPath))
+            .menu(tr!("Cut", "Ausschneiden"), Box::new(CutFiles))
+            .menu(tr!("Copy", "Kopieren"), Box::new(CopyFiles))
+            .when(!hits, |menu| {
+                menu.menu(tr!("Paste", "Einfügen"), Box::new(PasteFiles))
+            })
+            .menu(tr!("Copy path", "Pfad kopieren"), Box::new(CopyPath))
             .separator()
-            .menu("Umbenennen", Box::new(Rename))
-            .menu("In den Papierkorb", Box::new(Recycle))
-            .menu("Wer blockiert das?", Box::new(ShowBlockers))
+            .menu(tr!("Rename", "Umbenennen"), Box::new(Rename))
+            .menu(
+                tr!("Move to Recycle Bin", "In den Papierkorb"),
+                Box::new(Recycle),
+            )
+            .menu(
+                tr!("What is using this?", "Wer blockiert das?"),
+                Box::new(ShowBlockers),
+            )
             .separator()
-            .when(!hits, |menu| menu.menu("Neuer Ordner", Box::new(NewFolder)))
-            .menu("Rückgängig", Box::new(Undo))
+            .when(!hits, |menu| {
+                menu.menu(tr!("New folder", "Neuer Ordner"), Box::new(NewFolder))
+            })
+            .menu(tr!("Undo", "Rückgängig"), Box::new(Undo))
             .separator()
-            .menu("Weitere Optionen (Windows)", Box::new(ShowWindowsMenu))
+            .menu(
+                tr!("More options (Windows)", "Weitere Optionen (Windows)"),
+                Box::new(ShowWindowsMenu),
+            )
     }
 
     fn render_td(
@@ -729,15 +748,21 @@ impl TableDelegate for Files {
         let text = match &self.content {
             Content::Loading(since) if since.elapsed() < LOADING_DELAY => "".into(),
             Content::Loading(_) if self.hits == Hits::Inside => {
-                "Dateien werden durchsucht …".into()
+                tr!("Searching files …", "Dateien werden durchsucht …").into()
             }
-            Content::Loading(_) => "Wird geladen …".into(),
+            Content::Loading(_) => tr!("Loading …", "Wird geladen …").into(),
             Content::Failed(message) => message.clone(),
-            _ if self.hits == Hits::Inside => "In keiner der durchsuchten Dateien gefunden.".into(),
-            _ if self.has_hits() => {
-                "Nichts gefunden. USB- und Netzlaufwerke werden nicht durchsucht.".into()
-            }
-            _ => "Dieser Ordner ist leer.".into(),
+            _ if self.hits == Hits::Inside => tr!(
+                "Not found in any of the searched files.",
+                "In keiner der durchsuchten Dateien gefunden."
+            )
+            .into(),
+            _ if self.has_hits() => tr!(
+                "Nothing found. USB and network drives are not searched.",
+                "Nichts gefunden. USB- und Netzlaufwerke werden nicht durchsucht."
+            )
+            .into(),
+            _ => tr!("This folder is empty.", "Dieser Ordner ist leer.").into(),
         };
         h_flex()
             .size_full()

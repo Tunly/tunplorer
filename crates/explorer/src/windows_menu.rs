@@ -50,7 +50,13 @@ const AT_MOST: Duration = Duration::from_secs(60);
 /// Shows the menu at a point on the screen, in physical pixels. Returns once
 /// it is there.
 pub fn show(paths: &[PathBuf], at: (i32, i32)) -> std::result::Result<(), String> {
-    let failed = |_| "Das Windows-Menü ließ sich nicht starten.".to_owned();
+    let failed = |_| {
+        tr!(
+            "The Windows menu could not be started.",
+            "Das Windows-Menü ließ sich nicht starten."
+        )
+        .to_owned()
+    };
     let mut menu = Command::new(std::env::current_exe().map_err(failed)?)
         .args([ARGUMENT, &at.0.to_string(), &at.1.to_string()])
         .stdin(Stdio::piped())
@@ -73,9 +79,17 @@ pub fn show(paths: &[PathBuf], at: (i32, i32)) -> std::result::Result<(), String
         Ok(true) => Ok(()),
         Err(mpsc::RecvTimeoutError::Timeout) => {
             let _ = menu.kill();
-            Err("Das Windows-Menü hat nicht geantwortet.".into())
+            Err(tr!(
+                "The Windows menu did not answer.",
+                "Das Windows-Menü hat nicht geantwortet."
+            )
+            .into())
         }
-        _ => Err("Das Windows-Menü ließ sich nicht öffnen.".into()),
+        _ => Err(tr!(
+            "The Windows menu could not be opened.",
+            "Das Windows-Menü ließ sich nicht öffnen."
+        )
+        .into()),
     }
 }
 

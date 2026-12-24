@@ -16,7 +16,7 @@ FILETYPE 1
 BEGIN
     BLOCK "StringFileInfo"
     BEGIN
-        BLOCK "040704B0"
+        BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName", "Karim Mahmoudi"
             VALUE "FileDescription", "{description}"
@@ -30,7 +30,7 @@ BEGIN
     END
     BLOCK "VarFileInfo"
     BEGIN
-        VALUE "Translation", 0x0407, 0x04B0
+        VALUE "Translation", 0x0409, 0x04B0
     END
 END
 "#

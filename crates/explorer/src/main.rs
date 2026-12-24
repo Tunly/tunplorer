@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+#[path = "../../language.rs"]
+mod language;
+
 mod bench;
 mod blockers;
 mod change;

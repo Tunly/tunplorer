@@ -20,6 +20,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use windows_sys::Win32::Globalization::LOCALE_STHOUSAND;
+
 use crate::drag::drop_target;
 use crate::drives::Drives;
 use crate::favorites::Favorites;
@@ -313,7 +315,7 @@ impl FolderTab {
         })
     }
 
-    /// Passes changed drives on to "Dieser PC", if that is open.
+    /// Passes changed drives on to tr!("This PC", "Dieser PC"), if that is open.
     fn show_drives(&mut self, cx: &mut Context<Self>) {
         if self.location == Location::ThisPc {
             let selected = self.selected_names(cx);
@@ -452,7 +454,13 @@ impl FolderTab {
 
     fn report_view(&mut self, saved: std::io::Result<()>, cx: &mut Context<Self>) {
         if let Err(error) = saved {
-            self.problem = Some(format!("Die Ansicht lässt sich nicht merken: {error}").into());
+            self.problem = Some(
+                trf!(
+                    "The view cannot be remembered: {error}",
+                    "Die Ansicht lässt sich nicht merken: {error}"
+                )
+                .into(),
+            );
             cx.notify();
         }
     }
@@ -520,13 +528,19 @@ impl FolderTab {
         let (icon, tip, tiles) = if self.grid.is_some() {
             (
                 IconName::LayoutList,
-                "Als Liste (Strg+Umschalt+6). Größe ändern: Strg+Mausrad",
+                tr!(
+                    "As a list (Ctrl+Shift+6). Change size: Ctrl+mouse wheel",
+                    "Als Liste (Strg+Umschalt+6). Größe ändern: Strg+Mausrad"
+                ),
                 false,
             )
         } else {
             (
                 IconName::LayoutGrid,
-                "Als Kacheln (Strg+Umschalt+2 oder Strg+Mausrad)",
+                tr!(
+                    "As tiles (Ctrl+Shift+2 or Ctrl+mouse wheel)",
+                    "Als Kacheln (Strg+Umschalt+2 oder Strg+Mausrad)"
+                ),
                 true,
             )
         };
@@ -553,7 +567,7 @@ impl FolderTab {
             .icon(gpui_kit::assets::IconName::ArrowUpDown)
             .ghost()
             .xsmall()
-            .tooltip("Sortieren")
+            .tooltip(tr!("Sort", "Sortieren"))
             .tab_stop(false)
             .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, cx| {
                 let files = table.read(cx).delegate();
@@ -569,15 +583,18 @@ impl FolderTab {
                         })
                 };
                 let descending = order.is_some_and(|order| order.descending);
-                let menu = files.columns().iter().fold(menu, |menu, &(by, name)| {
+                let menu = files.columns().iter().fold(menu, |menu, &by| {
                     let checked = order.is_some_and(|order| order.by == by);
-                    menu.item(item(name, checked, Sort { by, descending }))
+                    menu.item(item(by.title(), checked, Sort { by, descending }))
                 });
                 // The best hits first have no other direction.
                 let Some(Sort { by, .. }) = order else {
                     return menu;
                 };
-                let ways = [("Aufsteigend", false), ("Absteigend", true)];
+                let ways = [
+                    (tr!("Ascending", "Aufsteigend"), false),
+                    (tr!("Descending", "Absteigend"), true),
+                ];
                 ways.into_iter()
                     .fold(menu.separator(), |menu, (name, way)| {
                         let to = Sort {
@@ -739,7 +756,7 @@ impl FolderTab {
             return;
         }
         if self.filter.is_none() {
-            let hint = "Ordner filtern";
+            let hint = tr!("Filter folder", "Ordner filtern");
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
             let events =
                 cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
@@ -882,8 +899,12 @@ impl FolderTab {
         }
         let notice = match &paths[..] {
             [] => return,
-            [path] => format!("Pfad kopiert: {}", path.display()),
-            paths => format!("{} Pfade kopiert", group_digits(paths.len())),
+            [path] => trf!("Path copied: {}", "Pfad kopiert: {}", path.display()),
+            paths => trf!(
+                "{} paths copied",
+                "{} Pfade kopiert",
+                group_digits(paths.len())
+            ),
         };
         // In quotes, like Windows Explorer does.
         let lines = paths.iter().map(|path| format!("\"{}\"", path.display()));
@@ -899,7 +920,13 @@ impl FolderTab {
         if let Some(path) = self.location.path()
             && let Err(error) = crate::shell::open_terminal(path)
         {
-            self.problem = Some(format!("Das Terminal lässt sich nicht öffnen: {error}").into());
+            self.problem = Some(
+                trf!(
+                    "The terminal cannot be opened: {error}",
+                    "Das Terminal lässt sich nicht öffnen: {error}"
+                )
+                .into(),
+            );
         }
         cx.notify();
     }
@@ -909,7 +936,13 @@ impl FolderTab {
             .favorites
             .update(cx, |favorites, cx| favorites.toggle(&self.location, cx));
         if let Err(error) = saved {
-            self.problem = Some(format!("Favoriten lassen sich nicht speichern: {error}").into());
+            self.problem = Some(
+                trf!(
+                    "Favorites cannot be saved: {error}",
+                    "Favoriten lassen sich nicht speichern: {error}"
+                )
+                .into(),
+            );
             cx.notify();
         }
     }
@@ -966,7 +999,14 @@ impl FolderTab {
 
     pub fn enter_address(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(location) = Location::parse(text) else {
-            self.problem = Some(format!("„{}“ ist kein vollständiger Pfad.", text.trim()).into());
+            self.problem = Some(
+                trf!(
+                    "“{}” is not a full path.",
+                    "„{}“ ist kein vollständiger Pfad.",
+                    text.trim()
+                )
+                .into(),
+            );
             cx.notify();
             return;
         };
@@ -1053,23 +1093,39 @@ impl FolderTab {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                button("back", IconName::ArrowLeft, "Zurück (Alt+Links)")
-                    .disabled(!self.history.can_go_back())
-                    .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx))),
+                button(
+                    "back",
+                    IconName::ArrowLeft,
+                    tr!("Back (Alt+Left)", "Zurück (Alt+Links)"),
+                )
+                .disabled(!self.history.can_go_back())
+                .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx))),
             )
             .child(
-                button("forward", IconName::ArrowRight, "Vorwärts (Alt+Rechts)")
-                    .disabled(!self.history.can_go_forward())
-                    .on_click(cx.listener(|this, _, window, cx| this.go_forward(window, cx))),
+                button(
+                    "forward",
+                    IconName::ArrowRight,
+                    tr!("Forward (Alt+Right)", "Vorwärts (Alt+Rechts)"),
+                )
+                .disabled(!self.history.can_go_forward())
+                .on_click(cx.listener(|this, _, window, cx| this.go_forward(window, cx))),
             )
             .child(
-                button("up", IconName::ArrowUp, "Nach oben (Alt+Hoch)")
-                    .disabled(self.location.parent().is_none())
-                    .on_click(cx.listener(|this, _, window, cx| this.go_up(window, cx))),
+                button(
+                    "up",
+                    IconName::ArrowUp,
+                    tr!("Up (Alt+Up)", "Nach oben (Alt+Hoch)"),
+                )
+                .disabled(self.location.parent().is_none())
+                .on_click(cx.listener(|this, _, window, cx| this.go_up(window, cx))),
             )
             .child(
-                button("reload", IconName::RefreshCw, "Aktualisieren (F5)")
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                button(
+                    "reload",
+                    IconName::RefreshCw,
+                    tr!("Refresh (F5)", "Aktualisieren (F5)"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             )
             .child(self.render_address(cx))
             .when(self.location.path().is_some(), |bar| {
@@ -1077,7 +1133,10 @@ impl FolderTab {
                     button(
                         "new-folder",
                         IconName::Folder,
-                        "Neuer Ordner (Strg+Umschalt+N)",
+                        tr!(
+                            "New folder (Ctrl+Shift+N)",
+                            "Neuer Ordner (Strg+Umschalt+N)"
+                        ),
                     )
                     .icon(gpui_kit::assets::IconName::FolderPlus)
                     .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
@@ -1087,9 +1146,15 @@ impl FolderTab {
                 self.favorites.read(cx).contains(&self.location),
                 |bar, pinned| {
                     let (icon, tip) = if pinned {
-                        (IconName::StarFill, "Aus Favoriten entfernen")
+                        (
+                            IconName::StarFill,
+                            tr!("Remove from favorites", "Aus Favoriten entfernen"),
+                        )
                     } else {
-                        (IconName::Star, "Zu Favoriten hinzufügen")
+                        (
+                            IconName::Star,
+                            tr!("Add to favorites", "Zu Favoriten hinzufügen"),
+                        )
                     };
                     bar.child(
                         button("favorite", icon, tip)
@@ -1099,17 +1164,25 @@ impl FolderTab {
             )
             .when(self.location.path().is_some(), |bar| {
                 bar.child(
-                    button("filter", IconName::Search, "Ordner filtern (Strg+F)")
-                        .icon(gpui_kit::assets::IconName::Funnel)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if !this.close_filter(window, cx) {
-                                this.edit_filter(window, cx);
-                            }
-                        })),
+                    button(
+                        "filter",
+                        IconName::Search,
+                        tr!("Filter folder (Ctrl+F)", "Ordner filtern (Strg+F)"),
+                    )
+                    .icon(gpui_kit::assets::IconName::Funnel)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if !this.close_filter(window, cx) {
+                            this.edit_filter(window, cx);
+                        }
+                    })),
                 )
                 .child(
-                    button("terminal", IconName::SquareTerminal, "Terminal hier öffnen")
-                        .on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))),
+                    button(
+                        "terminal",
+                        IconName::SquareTerminal,
+                        tr!("Open terminal here", "Terminal hier öffnen"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))),
                 )
             })
             .child(self.render_search(cx))
@@ -1243,26 +1316,33 @@ impl FolderTab {
         let table = self.table.read(cx);
         let count = match &table.delegate().content {
             Content::Folder(_) | Content::Loading(_) if self.location.is_inside() => String::new(),
-            Content::Drives(drives) => format!("{} Laufwerke", drives.len()),
+            Content::Drives(drives) => trf!("{} drives", "{} Laufwerke", drives.len()),
             Content::Folder(listing) if self.location.has_hits() => {
                 let recent = self.location == Location::Recent;
                 self.searching.status(listing.entries.len(), recent)
             }
-            Content::Folder(listing) if listing.total() > listing.entries.len() => format!(
+            Content::Folder(listing) if listing.total() > listing.entries.len() => trf!(
+                "{} of {} items",
                 "{} von {} Elementen",
                 group_digits(listing.entries.len()),
                 group_digits(listing.total())
             ),
             Content::Folder(listing) => match listing.entries.len() {
-                1 => "1 Element".into(),
-                n => format!("{} Elemente", group_digits(n)),
+                1 => tr!("1 item", "1 Element").into(),
+                n => trf!("{} items", "{} Elemente", group_digits(n)),
             },
             _ => String::new(),
         };
         let count = match table.selected_row_count(cx) {
             0 | 1 => count,
-            selected if count.is_empty() => format!("{} markiert", group_digits(selected)),
-            selected => format!("{count}, {} markiert", group_digits(selected)),
+            selected if count.is_empty() => {
+                trf!("{} selected", "{} markiert", group_digits(selected))
+            }
+            selected => trf!(
+                "{count}, {} selected",
+                "{count}, {} markiert",
+                group_digits(selected)
+            ),
         };
         h_flex()
             .flex_shrink_0()
@@ -1277,10 +1357,13 @@ impl FolderTab {
             .child(count)
             .when_some(self.differences, |bar, (missing, changed)| {
                 let text = if missing + changed == 0 {
-                    "Keine Unterschiede".into()
+                    tr!("No differences", "Keine Unterschiede").into()
                 } else {
                     let (missing, changed) = (group_digits(missing), group_digits(changed));
-                    format!("+ {missing} nur hier   ≠ {changed} verschieden")
+                    trf!(
+                        "+ {missing} only here   ≠ {changed} different",
+                        "+ {missing} nur hier   ≠ {changed} verschieden"
+                    )
                 };
                 bar.child(text)
             })
@@ -1339,7 +1422,7 @@ impl Render for FolderTab {
                                 .small()
                                 // The selected row shows the focus.
                                 .focus_ring(false)
-                                .accessibility_label("Dateien")
+                                .accessibility_label(tr!("Files", "Dateien"))
                                 .into_any_element(),
                         })
                         .children(
@@ -1374,9 +1457,20 @@ impl Render for FolderTab {
 
 fn explain(error: &std::io::Error) -> String {
     match error.kind() {
-        std::io::ErrorKind::NotFound => "Dieser Ordner ist nicht mehr vorhanden.".into(),
-        std::io::ErrorKind::PermissionDenied => "Kein Zugriff auf diesen Ordner.".into(),
-        _ => format!("Der Ordner lässt sich nicht öffnen: {error}"),
+        std::io::ErrorKind::NotFound => tr!(
+            "This folder no longer exists.",
+            "Dieser Ordner ist nicht mehr vorhanden."
+        )
+        .into(),
+        std::io::ErrorKind::PermissionDenied => tr!(
+            "No access to this folder.",
+            "Kein Zugriff auf diesen Ordner."
+        )
+        .into(),
+        _ => trf!(
+            "The folder cannot be opened: {error}",
+            "Der Ordner lässt sich nicht öffnen: {error}"
+        ),
     }
 }
 
@@ -1385,7 +1479,7 @@ fn group_digits(number: usize) -> String {
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
         if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push('.');
+            out.push_str(files::separator(LOCALE_STHOUSAND));
         }
         out.push(digit);
     }
@@ -1399,6 +1493,6 @@ mod tests {
     #[core::prelude::v1::test]
     fn groups_digits() {
         let numbers = [0, 999, 1000, 100_000, 1_234_567].map(group_digits);
-        assert_eq!(numbers, ["0", "999", "1.000", "100.000", "1.234.567"]);
+        assert_eq!(numbers, ["0", "999", "1,000", "100,000", "1,234,567"]);
     }
 }

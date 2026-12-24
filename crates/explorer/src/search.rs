@@ -102,14 +102,26 @@ fn connect() -> io::Result<Client> {
 
 fn explain(error: &io::Error) -> &'static str {
     match error.kind() {
-        ErrorKind::NotFound => "Der Suchdienst läuft nicht. Ohne ihn gibt es keine Suche.",
+        ErrorKind::NotFound => tr!(
+            "The search service is not running. There is no search without it.",
+            "Der Suchdienst läuft nicht. Ohne ihn gibt es keine Suche."
+        ),
         ErrorKind::InvalidInput => {
-            "Der Filter ist unvollständig oder unbekannt. Beispiele: type:folder, size:>100mb, date:week, date:2026-12."
+            tr!(
+                "The filter is incomplete or unknown. Examples: type:folder, size:>100mb, date:week, date:2026-12.",
+                "Der Filter ist unvollständig oder unbekannt. Beispiele: type:folder, size:>100mb, date:week, date:2026-12."
+            )
         }
         ErrorKind::PermissionDenied => {
-            "Statt des Suchdienstes antwortet ein anderes Programm. Zur Sicherheit wird nicht gesucht."
+            tr!(
+                "Another program answers in place of the search service. To be safe, nothing is searched.",
+                "Statt des Suchdienstes antwortet ein anderes Programm. Zur Sicherheit wird nicht gesucht."
+            )
         }
-        _ => "Der Suchdienst antwortet nicht. Vielleicht passt seine Version nicht zu Tunplorer.",
+        _ => tr!(
+            "The search service does not answer. Its version may not match Tunplorer.",
+            "Der Suchdienst antwortet nicht. Vielleicht passt seine Version nicht zu Tunplorer."
+        ),
     }
 }
 

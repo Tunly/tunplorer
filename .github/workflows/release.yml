@@ -57,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NOTES: |
-            Early stage, interface in German only, for Windows 11 (64-bit).
+            Early stage, in English and German, for Windows 11 (64-bit).
 
             The setup is not signed yet, so Windows shows "Windows protected your PC". Choose "More info" and then "Run anyway" to continue.
 

@@ -158,10 +158,18 @@ impl Run {
         threads: usize,
     ) -> Result<(), String> {
         if !folder.is_dir() {
-            return Err("Dieser Ordner ist nicht mehr vorhanden.".into());
+            return Err(tr!(
+                "This folder no longer exists.",
+                "Dieser Ordner ist nicht mehr vorhanden."
+            )
+            .into());
         }
-        let wanted =
-            Wanted::new(text).map_err(|e| format!("Danach lässt sich nicht suchen: {e}"))?;
+        let wanted = Wanted::new(text).map_err(|e| {
+            trf!(
+                "This cannot be searched for: {e}",
+                "Danach lässt sich nicht suchen: {e}"
+            )
+        })?;
         let run = self.clone();
         let mut walk = WalkBuilder::new(folder);
         walk.standard_filters(false)

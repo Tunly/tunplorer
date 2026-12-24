@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
+/// How `kept` writes `Recent`, in every language.
 const RECENT: &str = "Zuletzt geändert";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,14 +44,16 @@ impl Search {
 impl Location {
     pub fn title(&self) -> String {
         match self {
-            Self::ThisPc => "Dieser PC".into(),
+            Self::ThisPc => tr!("This PC", "Dieser PC").into(),
             Self::Folder(path) => match path.file_name() {
                 Some(name) => name.to_string_lossy().into_owned(),
                 None => path.display().to_string(),
             },
-            Self::Search(search) if search.inside => format!("Inhalt: {}", search.text.trim()),
-            Self::Search(search) => format!("Suche: {}", search.text.trim()),
-            Self::Recent => RECENT.into(),
+            Self::Search(search) if search.inside => {
+                trf!("Content: {}", "Inhalt: {}", search.text.trim())
+            }
+            Self::Search(search) => trf!("Search: {}", "Suche: {}", search.text.trim()),
+            Self::Recent => tr!("Recently changed", RECENT).into(),
         }
     }
 
@@ -89,7 +92,7 @@ impl Location {
         matches!(self, Self::Search(_) | Self::Recent)
     }
 
-    /// What to come back to next time, for `parse`. `None` is "Dieser PC". Of
+    /// What to come back to next time, for `parse`. `None` is "This PC". Of
     /// a search only its folder is remembered.
     pub fn kept(&self) -> Option<&str> {
         match self {
@@ -107,7 +110,7 @@ impl Location {
         )
     }
 
-    /// The way here from "Dieser PC", as label and target of each step.
+    /// The way here from tr!("This PC", "Dieser PC"), as label and target of each step.
     pub fn trail(&self) -> Vec<(String, Location)> {
         let mut steps = vec![(Self::ThisPc.title(), Self::ThisPc)];
         let Some(path) = self.path() else {
@@ -142,10 +145,13 @@ impl Location {
         if text.is_empty() {
             return None;
         }
-        if text.eq_ignore_ascii_case("dieser pc") {
+        if ["this pc", "dieser pc"].contains(&&*text.to_ascii_lowercase()) {
             return Some(Self::ThisPc);
         }
-        if text.eq_ignore_ascii_case(RECENT) {
+        if ["Recently changed", RECENT]
+            .iter()
+            .any(|name| text.eq_ignore_ascii_case(name))
+        {
             return Some(Self::Recent);
         }
         // "C:" alone would mean the current folder of that drive.
@@ -231,7 +237,7 @@ mod tests {
     fn trail_and_parent() {
         let steps: Vec<_> = folder("C:\\Users\\me").trail();
         let expected = [
-            ("Dieser PC", Location::ThisPc),
+            ("This PC", Location::ThisPc),
             ("C:", folder("C:\\")),
             ("Users", folder("C:\\Users")),
             ("me", folder("C:\\Users\\me")),
@@ -253,7 +259,12 @@ mod tests {
             Some(folder("C:\\Users\\me"))
         );
         assert_eq!(Location::parse("h:"), Some(folder("h:\\")));
-        assert_eq!(Location::parse("dieser pc"), Some(Location::ThisPc));
+        for name in ["this pc", "Dieser PC"] {
+            assert_eq!(Location::parse(name), Some(Location::ThisPc), "{name}");
+        }
+        for name in ["recently changed", "Zuletzt geändert"] {
+            assert_eq!(Location::parse(name), Some(Location::Recent), "{name}");
+        }
         assert_eq!(
             Location::parse("\\\\nas\\media\\x"),
             Some(folder("\\\\nas\\media\\x"))
@@ -282,6 +293,28 @@ mod tests {
         assert_eq!(location.trail()[1].1, location);
         let recent = Location::parse(Location::Recent.kept().unwrap());
         assert_eq!(recent, Some(Location::Recent));
+    }
+
+    #[test]
+    fn speaks_german_too() {
+        let titles = || {
+            let search = Location::Search(Search {
+                text: "a".into(),
+                from: None,
+                here: false,
+                inside: false,
+            });
+            let titles = [Location::ThisPc, Location::Recent, search].map(|l| l.title());
+            for title in &titles[..2] {
+                assert!(Location::parse(title).is_some(), "{title}");
+            }
+            titles
+        };
+        assert_eq!(titles(), ["This PC", "Recently changed", "Search: a"]);
+        crate::language::GERMAN.set(true);
+        let german = titles();
+        crate::language::GERMAN.set(false);
+        assert_eq!(german, ["Dieser PC", "Zuletzt geändert", "Suche: a"]);
     }
 
     #[test]

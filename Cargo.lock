@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "explorer"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "embed-resource",
  "futures-channel",
@@ -3763,7 +3763,7 @@ checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
 
 [[package]]
 name = "index-service"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "embed-resource",
  "search-core",
@@ -6462,7 +6462,7 @@ checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
 
 [[package]]
 name = "search-cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "search-core",
  "windows-sys 0.61.2",
@@ -6470,7 +6470,7 @@ dependencies = [
 
 [[package]]
 name = "search-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "memchr",
  "windows-sys 0.61.2",

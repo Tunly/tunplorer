@@ -38,7 +38,7 @@ impl Dragged {
                 let name = path.file_name().unwrap_or_default();
                 name.to_string_lossy().into_owned()
             }
-            paths => format!("{} Elemente", paths.len()),
+            paths => trf!("{} items", "{} Elemente", paths.len()),
         };
         let _ = self.0.set((paths, window.mouse_position()));
         let text = text.into();
@@ -64,9 +64,9 @@ impl Render for Label {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let keys = window.modifiers();
         let how = if keys.control {
-            Some("Kopieren")
+            Some(tr!("Copy", "Kopieren"))
         } else {
-            keys.shift.then_some("Verschieben")
+            keys.shift.then_some(tr!("Move", "Verschieben"))
         };
         let label = h_flex()
             .gap_2()

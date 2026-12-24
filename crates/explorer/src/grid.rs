@@ -660,7 +660,7 @@ impl Render for Grid {
             .key_context("DataTable Grid")
             .track_focus(&focus)
             .role(Role::ListBox)
-            .aria_label("Dateien")
+            .aria_label(tr!("Files", "Dateien"))
             .relative()
             .size_full()
             .on_action(cx.listener(|this, to: &Move, _, cx| {

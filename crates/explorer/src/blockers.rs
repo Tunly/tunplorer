@@ -29,8 +29,12 @@ pub fn who_uses(paths: &[PathBuf]) -> Result<Found, String> {
     }
     let incomplete = files.len() > MOST_FILES;
     files.truncate(MOST_FILES);
-    let programs = programs(&files)
-        .map_err(|code| format!("Windows konnte das nicht prüfen (Fehler {code})."))?;
+    let programs = programs(&files).map_err(|code| {
+        trf!(
+            "Windows could not check this (error {code}).",
+            "Windows konnte das nicht prüfen (Fehler {code})."
+        )
+    })?;
     Ok(Found {
         programs,
         incomplete,

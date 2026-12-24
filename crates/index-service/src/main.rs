@@ -1,5 +1,8 @@
 //! The index service, and the commands to install, remove and test it.
 
+#[macro_use]
+#[path = "../../language.rs"]
+mod language;
 mod setup;
 
 use std::ffi::OsString;
@@ -18,7 +21,20 @@ use windows_service::service::{
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::{define_windows_service, service_dispatcher};
 
-const USAGE: &str = "\
+fn usage() -> &'static str {
+    tr!(
+        "\
+tunplorer-service install      install and start the service (administrator terminal)
+tunplorer-service uninstall    remove the service completely (administrator terminal)
+tunplorer-service status       state of the drives
+tunplorer-service search TEXT  search
+tunplorer-service sizes FOLDER size of the folders in it
+tunplorer-service bench        measure search times
+
+For testing without installing:
+tunplorer-service run H M      run as a normal program for these drives
+tunplorer-service --test ...   use status, search, sizes and bench with it",
+        "\
 tunplorer-service install      Dienst installieren und starten (Admin-Terminal)
 tunplorer-service uninstall    Dienst vollständig entfernen (Admin-Terminal)
 tunplorer-service status       Zustand der Laufwerke
@@ -28,7 +44,9 @@ tunplorer-service bench        Suchzeiten messen
 
 Zum Testen ohne Installation:
 tunplorer-service run H M      für diese Laufwerke als normales Programm laufen
-tunplorer-service --test ...   status, search, sizes und bench dagegen ausführen";
+tunplorer-service --test ...   status, search, sizes und bench dagegen ausführen"
+    )
+}
 
 /// How often to look for drives that appeared, for example unlocked ones.
 const NEW_DRIVES: Duration = Duration::from_secs(5);
@@ -53,14 +71,14 @@ fn main() -> ExitCode {
         ["sizes", folder] => connect(test).and_then(|c| sizes(c, folder)).map_err(text),
         ["bench"] => connect(test).and_then(bench).map_err(text),
         _ => {
-            println!("{USAGE}");
+            println!("{}", usage());
             return ExitCode::from(2);
         }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("Fehler: {message}");
+            eprintln!("{}", trf!("Error: {message}", "Fehler: {message}"));
             ExitCode::FAILURE
         }
     }
@@ -127,10 +145,23 @@ fn run(letters: &[&str]) -> io::Result<()> {
         .filter_map(|l| l.chars().next())
         .map(|l| l.to_ascii_uppercase())
         .collect();
-    println!("Eingebaute Laufwerke: {:?}", ntfs::internal_drives());
+    println!(
+        "{}",
+        trf!(
+            "Internal drives: {:?}",
+            "Eingebaute Laufwerke: {:?}",
+            ntfs::internal_drives()
+        )
+    );
     let engine = Arc::new(Engine::start(&letters));
     server::start(TEST_PIPE, false, engine)?;
-    println!("Läuft für {letters:?}. Beenden mit Strg+C.");
+    println!(
+        "{}",
+        trf!(
+            "Running for {letters:?}. Stop with Ctrl+C.",
+            "Läuft für {letters:?}. Beenden mit Strg+C."
+        )
+    );
     loop {
         std::thread::park();
     }
@@ -143,7 +174,10 @@ fn connect(test: bool) -> io::Result<Client> {
         Client::connect()
     };
     client.map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => io::Error::other("Der Dienst läuft nicht."),
+        io::ErrorKind::NotFound => io::Error::other(tr!(
+            "The service is not running.",
+            "Der Dienst läuft nicht."
+        )),
         _ => e,
     })
 }
@@ -151,14 +185,19 @@ fn connect(test: bool) -> io::Result<Client> {
 fn status(mut client: Client) -> io::Result<()> {
     for drive in client.status()? {
         let state = match drive.state {
-            State::Reading => "wird eingelesen".into(),
-            State::Ready => format!("bereit, eingelesen in {} ms", drive.read_ms),
-            State::Failed(reason) => format!("nicht lesbar: {reason}"),
+            State::Reading => tr!("being read", "wird eingelesen").into(),
+            State::Ready => trf!(
+                "ready, read in {} ms",
+                "bereit, eingelesen in {} ms",
+                drive.read_ms
+            ),
+            State::Failed(reason) => trf!("not readable: {reason}", "nicht lesbar: {reason}"),
         };
         println!(
-            "{}: {:>9} Einträge {:>6.1} MB  {state}",
+            "{}: {:>9} {} {:>6.1} MB  {state}",
             drive.letter,
             drive.entries,
+            tr!("entries", "Einträge"),
             drive.index_bytes as f64 / 1e6
         );
     }
@@ -173,11 +212,19 @@ fn search(mut client: Client, query: &str) -> io::Result<()> {
         println!("{}{}", hit.path, if hit.is_dir { "\\" } else { "" });
     }
     println!(
-        "{} Treffer{}{} in {elapsed:.1} ms",
+        "{} {}{}{} in {elapsed:.1} ms",
         answer.hits.len(),
-        if answer.more { ", es gibt mehr," } else { "" },
+        tr!("results", "Treffer"),
+        if answer.more {
+            tr!(", there are more,", ", es gibt mehr,")
+        } else {
+            ""
+        },
         if answer.reading {
-            " (Laufwerke werden noch eingelesen)"
+            tr!(
+                " (drives are still being read)",
+                " (Laufwerke werden noch eingelesen)"
+            )
         } else {
             ""
         }
@@ -195,7 +242,14 @@ fn sizes(mut client: Client, folder: &str) -> io::Result<()> {
     for (name, size) in &sizes.folders {
         println!("{size:>16} {name}");
     }
-    println!("{} Ordner in {elapsed:.1} ms", sizes.folders.len());
+    println!(
+        "{}",
+        trf!(
+            "{} folders in {elapsed:.1} ms",
+            "{} Ordner in {elapsed:.1} ms",
+            sizes.folders.len()
+        )
+    );
     Ok(())
 }
 
@@ -204,7 +258,11 @@ fn bench(mut client: Client) -> io::Result<()> {
     client.wait_until_read()?;
     println!(
         "{:<18} {:>8} {:>10} {:>10} {:>10}",
-        "Suche", "Treffer", "erste", "Median", "längste"
+        tr!("search", "Suche"),
+        tr!("results", "Treffer"),
+        tr!("first", "erste"),
+        tr!("median", "Median"),
+        tr!("longest", "längste")
     );
     for query in [
         "e",

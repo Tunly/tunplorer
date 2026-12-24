@@ -624,14 +624,21 @@ impl ExplorerWindow {
             let element = Tab::new()
                 .label(location.title())
                 .prefix(icon.xsmall().ml_2())
-                .suffix(div().mr_1().child(
-                    button("close", IconName::Close, "Schließen (Strg+W)").on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_tab(index, tab, window, cx);
-                        },
-                    )),
-                ))
+                .suffix(
+                    div().mr_1().child(
+                        button(
+                            "close",
+                            IconName::Close,
+                            tr!("Close (Ctrl+W)", "Schließen (Strg+W)"),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(index, tab, window, cx);
+                            },
+                        )),
+                    ),
+                )
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |this, _, window, cx| {
@@ -669,7 +676,12 @@ impl ExplorerWindow {
                     .px_1()
                     .gap_0p5()
                     .child(
-                        button("new", IconName::Plus, "Neuer Tab (Strg+T)").on_click(cx.listener(
+                        button(
+                            "new",
+                            IconName::Plus,
+                            tr!("New tab (Ctrl+T)", "Neuer Tab (Strg+T)"),
+                        )
+                        .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.active = index;
                                 let start = Location::ThisPc.into();
@@ -679,32 +691,46 @@ impl ExplorerWindow {
                     )
                     .when(index + 1 == self.panes.len(), |buttons| {
                         let tip = if split {
-                            "Teilung aufheben (Strg+Umschalt+D)"
+                            tr!(
+                                "Close split view (Ctrl+Shift+D)",
+                                "Teilung aufheben (Strg+Umschalt+D)"
+                            )
                         } else {
-                            "Ansicht teilen (Strg+Umschalt+D)"
+                            tr!(
+                                "Split view (Ctrl+Shift+D)",
+                                "Ansicht teilen (Strg+Umschalt+D)"
+                            )
                         };
                         buttons
                             .when(split, |buttons| {
                                 buttons.child(
-                                    button("compare", IconName::Copy, "Bereiche vergleichen")
-                                        .icon(gpui_kit::assets::IconName::GitCompare)
-                                        .selected(self.comparing)
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.toggle_comparison(cx)
-                                            }),
-                                        ),
+                                    button(
+                                        "compare",
+                                        IconName::Copy,
+                                        tr!("Compare panes", "Bereiche vergleichen"),
+                                    )
+                                    .icon(gpui_kit::assets::IconName::GitCompare)
+                                    .selected(self.comparing)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.toggle_comparison(cx)),
+                                    ),
                                 )
                             })
                             .child(button("split", IconName::PanelRight, tip).on_click(
                                 cx.listener(|this, _, window, cx| this.split(window, cx)),
                             ))
                             .child(
-                                button("dock", IconName::Eye, "Vorschaubereich (Alt+P)")
-                                    .selected(self.dock.shown)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                button(
+                                    "dock",
+                                    IconName::Eye,
+                                    tr!("Preview pane (Alt+P)", "Vorschaubereich (Alt+P)"),
+                                )
+                                .selected(self.dock.shown)
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.dock_preview(!this.dock.shown, cx);
-                                    })),
+                                    },
+                                )),
                             )
                     }),
             )
@@ -813,7 +839,7 @@ impl ExplorerWindow {
                 row("this-pc".into(), location == Location::ThisPc)
                     .font_weight(FontWeight::MEDIUM)
                     .child(Icon::new(IconName::Cpu).small())
-                    .child("Dieser PC")
+                    .child(tr!("This PC", "Dieser PC"))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.go_to(Location::ThisPc, window, cx)),
                     )
@@ -829,7 +855,10 @@ impl ExplorerWindow {
                     .filter(|d| d.total > 0)
                     .map(|details| {
                         let used = 1.0 - details.free as f32 / details.total as f32;
-                        (used, format!("{} frei", files::format_size(details.free)))
+                        (
+                            used,
+                            trf!("{} free", "{} frei", files::format_size(details.free)),
+                        )
                     });
                 target_row(
                     ("drive", drive.letter as usize).into(),
@@ -886,7 +915,7 @@ impl ExplorerWindow {
                     .py_1()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Favoriten"),
+                    .child(tr!("Favorites", "Favoriten")),
             )
             .children(favorites.recent.then(|| {
                 row("recent".into(), location == Location::Recent)
@@ -1272,8 +1301,8 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
         cx.simulate_keystrokes("f5");
         settle(cx);
-        assert_eq!(rows(&view, cx), ["Dieser Ordner ist nicht mehr vorhanden."]);
-        tab(&view, cx).update_in(cx, |t, window, cx| t.enter_address("dieser pc", window, cx));
+        assert_eq!(rows(&view, cx), ["This folder no longer exists."]);
+        tab(&view, cx).update_in(cx, |t, window, cx| t.enter_address("this pc", window, cx));
         settle(cx);
         assert!(rows(&view, cx).contains(&"C:\\".to_owned()));
     }
@@ -1338,7 +1367,7 @@ mod tests {
         assert_eq!(rows(&view, cx), ["in-a"]);
         cx.simulate_keystrokes("ctrl-t");
         settle(cx);
-        assert_eq!(tabs(&view, cx), [format!("{top} a [Dieser PC]")]);
+        assert_eq!(tabs(&view, cx), [format!("{top} a [This PC]")]);
 
         // Each tab keeps its own selection, and typing reaches the right one.
         cx.simulate_keystrokes("ctrl-tab c");
@@ -1348,7 +1377,7 @@ mod tests {
         let selected = tab(&view, cx).read_with(cx, |t, cx| t.selected_name(cx));
         assert_eq!(selected, Some("c".into()));
         cx.simulate_keystrokes("ctrl-shift-tab");
-        assert_eq!(tabs(&view, cx), [format!("{top} a [Dieser PC]")]);
+        assert_eq!(tabs(&view, cx), [format!("{top} a [This PC]")]);
         cx.simulate_keystrokes("ctrl-9 ctrl-w");
         assert_eq!(tabs(&view, cx), [format!("{top} [a]")]);
 
@@ -1376,7 +1405,7 @@ mod tests {
         assert_eq!(tabs(&view, cx), [format!("[{top}] a a")]);
         // The same in the sidebar.
         click(MouseButton::Middle, 60., 20., cx);
-        assert_eq!(tabs(&view, cx), [format!("[{top}] a a Dieser PC")]);
+        assert_eq!(tabs(&view, cx), [format!("[{top}] a a This PC")]);
         cx.simulate_keystrokes("ctrl-9 ctrl-w ctrl-w ctrl-1");
         settle(cx);
 
@@ -1403,17 +1432,17 @@ mod tests {
         click(MouseButton::Left, width - 60., 300., cx);
         assert_eq!(view.read_with(cx, |v, _| v.active), 1);
         click(MouseButton::Left, 60., 20., cx);
-        assert_eq!(tabs(&view, cx), ["[a] a", "[Dieser PC]"]);
+        assert_eq!(tabs(&view, cx), ["[a] a", "[This PC]"]);
 
         // Ending the split keeps all tabs.
         cx.simulate_keystrokes("ctrl-shift-d");
         settle(cx);
-        assert_eq!(tabs(&view, cx), ["a a [Dieser PC]"]);
+        assert_eq!(tabs(&view, cx), ["a a [This PC]"]);
         cx.simulate_keystrokes("ctrl-shift-d");
         settle(cx);
         cx.simulate_keystrokes("ctrl-w");
         settle(cx);
-        assert_eq!(tabs(&view, cx), ["a a [Dieser PC]"]);
+        assert_eq!(tabs(&view, cx), ["a a [This PC]"]);
         cx.simulate_keystrokes("ctrl-w ctrl-w");
         settle(cx);
         assert_eq!(tabs(&view, cx), ["[a]"]);
@@ -1449,7 +1478,7 @@ mod tests {
         };
         let (view, mut window) = open(cx);
         settle(&mut window);
-        assert_eq!(tabs(&view, &mut window), ["[Dieser PC]"]);
+        assert_eq!(tabs(&view, &mut window), ["[This PC]"]);
         let start = Location::Folder(folder.clone());
         let top = start.title();
         view.update_in(&mut window, |v, window, cx| v.go_to(start, window, cx));
@@ -1505,7 +1534,7 @@ mod tests {
             v.go_to(Location::Folder(folder.join("beta")), window, cx);
         });
         settle(&mut window);
-        let expected = [format!("{top} [Dieser PC]"), "[beta]".to_owned()];
+        let expected = [format!("{top} [This PC]"), "[beta]".to_owned()];
         assert_eq!(tabs(&view, &mut window), expected);
         window.executor().advance_clock(SAVE_AFTER * 2);
         settle(&mut window);
@@ -1515,7 +1544,7 @@ mod tests {
         settle(&mut window);
         assert_eq!(tabs(&view, &mut window), expected);
         assert_eq!(view.read_with(&window, |v, _| v.active), 1);
-        let missing = "Dieser Ordner ist nicht mehr vorhanden.";
+        let missing = "This folder no longer exists.";
         assert_eq!(rows(&view, &mut window), [missing]);
         window.simulate_keystrokes("f6 ctrl-1");
         settle(&mut window);
@@ -1698,7 +1727,7 @@ mod tests {
         settle(cx);
         assert_eq!(problem(cx), None);
         assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Schließen");
+        cx.simulate_prompt_answer("Close");
         settle(cx);
         assert!(!cx.has_pending_prompt());
         press("home f2", cx);
@@ -1753,11 +1782,11 @@ mod tests {
         // For good only after a question.
         press("end shift-delete", cx);
         assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Abbrechen");
+        cx.simulate_prompt_answer("Cancel");
         settle(cx);
         assert!(folder.join("d.txt").exists());
         press("shift-delete", cx);
-        cx.simulate_prompt_answer("Endgültig löschen");
+        cx.simulate_prompt_answer("Delete permanently");
         settle(cx);
         assert!(!folder.join("d.txt").exists());
         assert_eq!(
@@ -1941,14 +1970,14 @@ mod tests {
         press("ctrl-shift-f", cx);
         cx.simulate_input("ne");
         wait(cx);
-        assert!(found(cx)[0].contains("drei Zeichen"));
+        assert!(found(cx)[0].contains("three characters"));
         cx.simulate_input("edle");
         settle(cx);
         assert_eq!(found(cx), ["loading"], "waits for more letters");
         wait(cx);
         assert_eq!(found(cx), both);
         assert_eq!(selected(cx).len(), 1, "Enter has something to open");
-        assert!(place(cx).contains("Zeile 2: Two needles"));
+        assert!(place(cx).contains("Line 2: Two needles"));
         let run = |cx: &mut VisualTestContext| {
             tab(&view, cx).read_with(cx, |tab, _| tab.searching.run.clone().unwrap())
         };
@@ -2278,7 +2307,7 @@ mod tests {
         press("f5", cx);
         assert_eq!(there(), [true; 3]);
         press("end shift-delete", cx);
-        cx.simulate_prompt_answer("Endgültig löschen");
+        cx.simulate_prompt_answer("Delete permanently");
         settle(cx);
         assert_eq!(there(), [true, false, true]);
 
@@ -2806,7 +2835,7 @@ mod tests {
                 })
             })
         };
-        let hint = Some("Markiere eine Datei, um sie hier zu sehen.".to_owned());
+        let hint = Some("Select a file to see it here.".to_owned());
         cx.simulate_keystrokes("down");
         assert_eq!(look(&view, cx), None, "off at first");
         cx.simulate_keystrokes("alt-p");

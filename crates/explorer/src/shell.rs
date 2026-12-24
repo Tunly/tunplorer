@@ -51,8 +51,14 @@ pub fn open(path: &Path) -> Result<(), String> {
     match result {
         // Documented: anything above 32 is success.
         33.. => Ok(()),
-        NO_ASSOCIATION => Err(format!("Für „{name}“ ist kein Programm festgelegt.")),
-        code => Err(format!("„{name}“ lässt sich nicht öffnen (Fehler {code}).")),
+        NO_ASSOCIATION => Err(trf!(
+            "No program is set for “{name}”.",
+            "Für „{name}“ ist kein Programm festgelegt."
+        )),
+        code => Err(trf!(
+            "“{name}” cannot be opened (error {code}).",
+            "„{name}“ lässt sich nicht öffnen (Fehler {code})."
+        )),
     }
 }
 

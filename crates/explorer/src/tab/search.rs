@@ -64,10 +64,13 @@ pub struct Searching {
     in_background: bool,
 }
 
-const NAMES: &str = "Suchen (Strg+E)";
-const INSIDE: &str = "In Dateien suchen";
-const FILTERS: &str =
-    "Dateinamen. Filter: ext:pdf, type:folder, size:>100mb, date:week, date:2026-12";
+fn hint(inside: bool) -> &'static str {
+    if inside {
+        tr!("Search in files", "In Dateien suchen")
+    } else {
+        tr!("Search (Ctrl+E)", "Suchen (Strg+E)")
+    }
+}
 
 /// How the list of a search within files is doing.
 struct News {
@@ -87,11 +90,29 @@ struct News {
 /// How many files and folders were left out, and why.
 fn left_out(skipped: Skipped) -> (usize, String) {
     let reasons = [
-        (skipped.folders, "Ordner wie node_modules, target oder .git"),
-        (skipped.not_text, "Bilder, Programme, Archive und Ähnliches"),
-        (skipped.too_large, "Dateien über 50 MB"),
-        (skipped.in_cloud, "Dateien nur in der Cloud"),
-        (skipped.unreadable, "nicht lesbar"),
+        (
+            skipped.folders,
+            tr!(
+                "folders such as node_modules, target or .git",
+                "Ordner wie node_modules, target oder .git"
+            ),
+        ),
+        (
+            skipped.not_text,
+            tr!(
+                "pictures, programs, archives and the like",
+                "Bilder, Programme, Archive und Ähnliches"
+            ),
+        ),
+        (
+            skipped.too_large,
+            tr!("files over 50 MB", "Dateien über 50 MB"),
+        ),
+        (
+            skipped.in_cloud,
+            tr!("files only in the cloud", "Dateien nur in der Cloud"),
+        ),
+        (skipped.unreadable, tr!("not readable", "nicht lesbar")),
     ];
     let count = reasons.iter().map(|(count, _)| count).sum();
     let lines = reasons.iter().filter(|(count, _)| *count > 0);
@@ -123,7 +144,7 @@ fn source(cx: &App) -> Source {
 
 impl Searching {
     pub fn new(window: &mut Window, cx: &mut Context<FolderTab>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(NAMES));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint(false)));
         let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             InputEvent::Change => this.search_typed(window, cx),
             InputEvent::PressEnter { .. } => {
@@ -166,9 +187,9 @@ impl Searching {
 
     fn set_inside(&mut self, inside: bool, window: &mut Window, cx: &mut Context<FolderTab>) {
         if std::mem::replace(&mut self.inside, inside) != inside {
-            let hint = if inside { INSIDE } else { NAMES };
-            self.input
-                .update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+            self.input.update(cx, |input, cx| {
+                input.set_placeholder(hint(inside), window, cx)
+            });
         }
     }
 
@@ -197,18 +218,21 @@ impl Searching {
 
     pub(super) fn status(&self, count: usize, recent: bool) -> String {
         let hits = match count {
-            1 if recent => "1 Datei".into(),
-            n if recent => format!("{} Dateien", group_digits(n)),
-            1 => "1 Treffer".into(),
-            n => format!("{} Treffer", group_digits(n)),
+            1 if recent => tr!("1 file", "1 Datei").into(),
+            n if recent => trf!("{} files", "{} Dateien", group_digits(n)),
+            1 => tr!("1 result", "1 Treffer").into(),
+            n => trf!("{} results", "{} Treffer", group_digits(n)),
         };
         let more = if self.about.more && !recent {
-            ", es gibt mehr"
+            tr!(", there are more", ", es gibt mehr")
         } else {
             ""
         };
         let reading = if self.about.reading {
-            " (Laufwerke werden noch eingelesen)"
+            tr!(
+                " (drives are still being read)",
+                " (Laufwerke werden noch eingelesen)"
+            )
         } else {
             ""
         };
@@ -229,7 +253,13 @@ impl FolderTab {
         let from = search.map_or(self.location.path(), |search| search.from.as_deref());
         if from.is_none() {
             self.clear_message();
-            self.notice = Some("Zum Suchen in Dateien zuerst einen Ordner öffnen".into());
+            self.notice = Some(
+                tr!(
+                    "Open a folder first to search in files",
+                    "Zum Suchen in Dateien zuerst einen Ordner öffnen"
+                )
+                .into(),
+            );
             cx.notify();
             return;
         }
@@ -339,7 +369,10 @@ impl FolderTab {
             return self.start_reading(select, cx);
         }
         if text.chars().count() < LETTERS {
-            let hint = "Bitte mindestens drei Zeichen eingeben oder Enter drücken.";
+            let hint = tr!(
+                "Please type at least three characters or press Enter.",
+                "Bitte mindestens drei Zeichen eingeben oder Enter drücken."
+            );
             self.set_content(Content::Failed(hint.into()), &[], true, cx);
             return;
         }
@@ -475,19 +508,23 @@ impl FolderTab {
         };
         let running = self.load.is_some();
         let hits = match hits {
-            1 => "1 Treffer".into(),
-            n => format!("{} Treffer", group_digits(n)),
+            1 => tr!("1 result", "1 Treffer").into(),
+            n => trf!("{} results", "{} Treffer", group_digits(n)),
         };
         let files = match run.searched() {
-            1 => "1 Datei durchsucht".into(),
-            n => format!("{} Dateien durchsucht", group_digits(n)),
+            1 => tr!("1 file searched", "1 Datei durchsucht").into(),
+            n => trf!(
+                "{} files searched",
+                "{} Dateien durchsucht",
+                group_digits(n)
+            ),
         };
         let text = if run.has_more() {
-            format!("{hits}, es gibt mehr")
+            trf!("{hits}, there are more", "{hits}, es gibt mehr")
         } else if running {
             format!("{hits}, {files} …")
         } else if run.was_stopped() {
-            format!("Angehalten: {hits}, {files}")
+            trf!("Stopped: {hits}, {files}", "Angehalten: {hits}, {files}")
         } else {
             format!("{hits}, {files}")
         };
@@ -501,14 +538,14 @@ impl FolderTab {
                     line.child(
                         div()
                             .id("left-out")
-                            .child(format!("{} ausgelassen", group_digits(left_out)))
+                            .child(trf!("{} skipped", "{} ausgelassen", group_digits(left_out)))
                             .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)),
                     )
                 })
                 .when(running, |line| {
                     line.child(
                         Button::new("stop")
-                            .label("Anhalten")
+                            .label(tr!("Stop", "Anhalten"))
                             .ghost()
                             .xsmall()
                             .tab_stop(false)
@@ -740,14 +777,14 @@ impl FolderTab {
                 .py_1()
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .child(button("everywhere", "Überall".into(), false))
-                .child(button("here", format!("In „{folder}“"), true))
+                .child(button("everywhere", tr!("Everywhere", "Überall").into(), false))
+                .child(button("here", trf!("In “{folder}”", "In „{folder}“"), true))
                 .child(div().w_px().h_3().mx_1().bg(cx.theme().border))
-                .child(kind("names", "Namen", FILTERS, false))
+                .child(kind("names", tr!("Names", "Namen"), tr!("File names. Filters: ext:pdf, type:folder, size:>100mb, date:week, date:2026-12", "Dateinamen. Filter: ext:pdf, type:folder, size:>100mb, date:week, date:2026-12"), false))
                 .child(kind(
                     "inside",
-                    "Inhalt",
-                    "Text in Dateien (Strg+Umschalt+F)",
+                    tr!("Content", "Inhalt"),
+                    tr!("Text in files (Ctrl+Shift+F)", "Text in Dateien (Strg+Umschalt+F)"),
                     true,
                 )),
         )

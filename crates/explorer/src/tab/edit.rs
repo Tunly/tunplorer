@@ -25,8 +25,6 @@ use crate::windows_menu;
 const REMEMBER: usize = 20;
 /// How many files are named before deleting them for good.
 const NAMED: usize = 8;
-const INVALID_NAME: &str = "Dieser Name enthält ungültige Zeichen.";
-const CRASHED: &str = "Die Aktion ist unerwartet abgebrochen.";
 
 /// What was changed, for taking it back. The same for all tabs.
 #[derive(Default)]
@@ -49,8 +47,8 @@ impl Changes {
 
 fn elements(count: usize) -> String {
     match count {
-        1 => "1 Element".into(),
-        n => format!("{} Elemente", group_digits(n)),
+        1 => tr!("1 item", "1 Element").into(),
+        n => trf!("{} items", "{} Elemente", group_digits(n)),
     }
 }
 
@@ -78,9 +76,22 @@ impl FolderTab {
         let count = elements(paths.len());
         self.clear_message();
         match clipboard::write(&clipboard::Files { paths, cut }) {
-            Ok(()) if cut => self.notice = Some(format!("{count} ausgeschnitten").into()),
-            Ok(()) => self.notice = Some(format!("{count} in der Zwischenablage").into()),
-            Err(e) => self.problem = Some(format!("Zwischenablage nicht verfügbar: {e}").into()),
+            Ok(()) if cut => {
+                self.notice = Some(trf!("{count} cut", "{count} ausgeschnitten").into())
+            }
+            Ok(()) => {
+                self.notice =
+                    Some(trf!("{count} on the clipboard", "{count} in der Zwischenablage").into())
+            }
+            Err(e) => {
+                self.problem = Some(
+                    trf!(
+                        "Clipboard not available: {e}",
+                        "Zwischenablage nicht verfügbar: {e}"
+                    )
+                    .into(),
+                )
+            }
         }
         cx.notify();
     }
@@ -91,7 +102,13 @@ impl FolderTab {
         };
         let Some(files) = clipboard::read() else {
             self.clear_message();
-            self.problem = Some("In der Zwischenablage sind keine Dateien.".into());
+            self.problem = Some(
+                tr!(
+                    "There are no files on the clipboard.",
+                    "In der Zwischenablage sind keine Dateien."
+                )
+                .into(),
+            );
             cx.notify();
             return;
         };
@@ -117,7 +134,11 @@ impl FolderTab {
         if items.is_empty() {
             return;
         }
-        let question = format!("{} endgültig löschen?", elements(items.len()));
+        let question = trf!(
+            "Permanently delete {}?",
+            "{} endgültig löschen?",
+            elements(items.len())
+        );
         let names = items.iter().take(NAMED);
         let hits = self.location.has_hits();
         let names = names.map(|path| match path.file_name() {
@@ -127,13 +148,20 @@ impl FolderTab {
         });
         let mut detail = names.collect::<Vec<_>>().join("\n");
         if items.len() > NAMED {
-            detail += &format!("\nund {} weitere", group_digits(items.len() - NAMED));
+            detail += &trf!(
+                "\nand {} more",
+                "\nund {} weitere",
+                group_digits(items.len() - NAMED)
+            );
         }
-        detail += "\n\nDas lässt sich nicht rückgängig machen.";
+        detail += tr!(
+            "\n\nThis cannot be undone.",
+            "\n\nDas lässt sich nicht rückgängig machen."
+        );
         // The first is chosen by Enter.
         let answers = [
-            PromptButton::cancel("Abbrechen"),
-            PromptButton::new("Endgültig löschen"),
+            PromptButton::cancel(tr!("Cancel", "Abbrechen")),
+            PromptButton::new(tr!("Delete permanently", "Endgültig löschen")),
         ];
         let level = PromptLevel::Warning;
         let answer = window.prompt(level, &question, Some(&detail), &answers, cx);
@@ -164,12 +192,12 @@ impl FolderTab {
         self.clear_message();
         cx.notify();
         let what = match &change {
-            Change::Copy { .. } => "kopiert",
-            Change::Move { .. } => "verschoben",
-            Change::Recycle(_) => "in den Papierkorb gelegt",
-            Change::Delete(_) => "endgültig gelöscht",
-            Change::Rename(_) => "umbenannt",
-            Change::NewFolder(_) => "angelegt",
+            Change::Copy { .. } => tr!("copied", "kopiert"),
+            Change::Move { .. } => tr!("moved", "verschoben"),
+            Change::Recycle(_) => tr!("moved to the Recycle Bin", "in den Papierkorb gelegt"),
+            Change::Delete(_) => tr!("permanently deleted", "endgültig gelöscht"),
+            Change::Rename(_) => tr!("renamed", "umbenannt"),
+            Change::NewFolder(_) => tr!("created", "angelegt"),
         };
         let is_new = matches!(change, Change::NewFolder(_));
         let change = match change {
@@ -231,14 +259,20 @@ impl FolderTab {
         let next = self.changes.update(cx, |changes, _| {
             if changes.running > 0 {
                 // Otherwise an older change would be taken back by mistake.
-                return Err("Rückgängig geht erst, wenn die laufende Aktion fertig ist");
+                return Err(tr!(
+                    "Undo has to wait until the current action is done",
+                    "Rückgängig geht erst, wenn die laufende Aktion fertig ist"
+                ));
             }
             // One after the other, as each builds on the one before.
             if let Some(waiting) = &mut changes.undoing {
                 *waiting += 1;
                 return Ok(None);
             }
-            let next = changes.done.pop().ok_or("Nichts rückgängig zu machen")?;
+            let next = changes
+                .done
+                .pop()
+                .ok_or(tr!("Nothing to undo", "Nichts rückgängig zu machen"))?;
             changes.undoing = Some(0);
             Ok(Some(next))
         });
@@ -265,7 +299,12 @@ impl FolderTab {
                 let went_well = matches!(&done, Ok(outcome) if outcome.problem.is_none());
                 match done {
                     Ok(outcome) => {
-                        this.changed(outcome, &format!("{what} (rückgängig gemacht)"), false, cx);
+                        this.changed(
+                            outcome,
+                            &trf!("{what} (undone)", "{what} (rückgängig gemacht)"),
+                            false,
+                            cx,
+                        );
                         if this.location.has_hits() {
                             this.search_later(cx);
                         }
@@ -341,7 +380,13 @@ impl FolderTab {
         self.close_preview(cx);
         let [name] = &names[..] else {
             if self.location.has_hits() {
-                self.notice = Some("Treffer lassen sich nur einzeln umbenennen.".into());
+                self.notice = Some(
+                    tr!(
+                        "Search results can only be renamed one at a time.",
+                        "Treffer lassen sich nur einzeln umbenennen."
+                    )
+                    .into(),
+                );
                 cx.notify();
                 return;
             }
@@ -349,7 +394,7 @@ impl FolderTab {
             return;
         };
         let Some(text) = files::label(name).to_str() else {
-            self.problem = Some(INVALID_NAME.into());
+            self.problem = Some(invalid_name().into());
             return;
         };
         let end = rename::ending(text, is_dir);
@@ -390,7 +435,7 @@ impl FolderTab {
             Some(Item { name, is_dir })
         });
         let Some(items) = items.collect::<Option<Vec<_>>>() else {
-            self.problem = Some(INVALID_NAME.into());
+            self.problem = Some(invalid_name().into());
             return;
         };
         let mut others = listing.lower_names();
@@ -432,8 +477,8 @@ impl FolderTab {
         // SAFETY: a valid window and pointer.
         let _ = unsafe { ClientToScreen(native, &mut at) };
         self.clear_message();
-        const LOADING: &str = "Windows-Menü wird geladen …";
-        self.notice = Some(LOADING.into());
+        let loading = tr!("Loading the Windows menu …", "Windows-Menü wird geladen …");
+        self.notice = Some(loading.into());
         cx.notify();
         let work = cx
             .background_executor()
@@ -444,7 +489,7 @@ impl FolderTab {
                 if this
                     .notice
                     .as_ref()
-                    .is_some_and(|notice| *notice == LOADING)
+                    .is_some_and(|notice| *notice == loading)
                 {
                     this.notice = None;
                 }
@@ -462,15 +507,19 @@ impl FolderTab {
         let paths = self.selected_paths(cx);
         let subject = match &paths[..] {
             [] => return,
-            [path] => format!("„{}“", path.file_name().unwrap_or_default().display()),
+            [path] => trf!(
+                "“{}”",
+                "„{}“",
+                path.file_name().unwrap_or_default().display()
+            ),
             paths => elements(paths.len()),
         };
         self.clear_message();
-        self.notice = Some("Suche nach Programmen …".into());
+        self.notice = Some(tr!("Looking for programs …", "Suche nach Programmen …").into());
         cx.notify();
         let work = change::in_background(move || blockers::who_uses(&paths), cx);
         cx.spawn_in(window, async move |this, cx| {
-            let found = work.await.unwrap_or_else(|| Err(CRASHED.into()));
+            let found = work.await.unwrap_or_else(|| Err(crash().into()));
             let answer = this.update_in(cx, |this, window, cx| {
                 this.clear_message();
                 cx.notify();
@@ -482,20 +531,31 @@ impl FolderTab {
                     }
                 };
                 let programs = found.programs.iter();
-                let programs = programs.map(|(name, id)| format!("{name} (Prozess {id})"));
+                let programs = programs
+                    .map(|(name, id)| trf!("{name} (process {id})", "{name} (Prozess {id})"));
                 let mut detail = programs.collect::<Vec<_>>().join("\n");
                 let title = if detail.is_empty() {
-                    detail += "Nicht erkannt werden Programme, die nur den Ordner selbst offen \
-                               haben, zum Beispiel ein Terminal darin.";
-                    format!("Kein Programm gefunden, das {subject} benutzt")
+                    detail += tr!(
+                        "Programs that only have the folder itself open are not recognized, \
+                               for example a terminal in it.",
+                        "Nicht erkannt werden Programme, die nur den Ordner selbst offen \
+                               haben, zum Beispiel ein Terminal darin."
+                    );
+                    trf!(
+                        "No program found that is using {subject}",
+                        "Kein Programm gefunden, das {subject} benutzt"
+                    )
                 } else {
-                    format!("{subject} wird benutzt von:")
+                    trf!("Programs using {subject}:", "{subject} wird benutzt von:")
                 };
                 if found.incomplete {
-                    detail += "\n\nEs wurden nur die ersten 5.000 Dateien geprüft.";
+                    detail += tr!(
+                        "\n\nOnly the first 5,000 files were checked.",
+                        "\n\nEs wurden nur die ersten 5.000 Dateien geprüft."
+                    );
                 }
                 // Only a cancel button lets Escape close it.
-                let answers = [PromptButton::cancel("Schließen")];
+                let answers = [PromptButton::cancel(tr!("Close", "Schließen"))];
                 let level = PromptLevel::Info;
                 Some(window.prompt(level, &title, Some(&detail), &answers, cx))
             });
@@ -557,9 +617,23 @@ impl FolderTab {
     }
 }
 
+fn invalid_name() -> &'static str {
+    tr!(
+        "This name contains invalid characters.",
+        "Dieser Name enthält ungültige Zeichen."
+    )
+}
+
+fn crash() -> &'static str {
+    tr!(
+        "The action ended unexpectedly.",
+        "Die Aktion ist unerwartet abgebrochen."
+    )
+}
+
 fn crashed() -> Outcome {
     Outcome {
-        problem: Some(CRASHED.into()),
+        problem: Some(crash().into()),
         ..Outcome::default()
     }
 }
